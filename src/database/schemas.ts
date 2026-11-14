@@ -1,0 +1,435 @@
+import type { CreateIndexesOptions, IndexSpecification } from 'mongodb';
+
+export interface CollectionSchema {
+  collection: string;
+  validator: Record<string, unknown>;
+  indexes: { keys: IndexSpecification; options: CreateIndexesOptions }[];
+}
+
+export const COLLECTIONS = {
+  areas: 'areas',
+  auto_messages: 'auto_messages',
+  conversations: 'conversation',
+  flows: 'conversation_flows',
+  flow_user_states: 'flow_user_states',
+  map_node_statuses: 'map_node_statuses',
+  campaigns: 'campaigns',
+  campaign_templates: 'campaign_templates',
+  campaign_variables: 'campaign_variables',
+  campaign_categories: 'campaign_categories',
+  campaign_recipients: 'campaign_recipients',
+} as const;
+
+const DATE_OR_NULL = { bsonType: ['date', 'null'] };
+const USER_ID = { bsonType: ['int', 'long', 'null'] };
+
+/** Auditoría común: create_at / create_by / update_at / update_by / delete_at. */
+const AUDIT = {
+  create_at: { bsonType: 'date' },
+  create_by: USER_ID,
+  update_at: DATE_OR_NULL,
+  update_by: USER_ID,
+  delete_at: DATE_OR_NULL,
+};
+
+export const MESSAGE_TYPES = [
+  'text',
+  'image',
+  'document',
+  'video',
+  'audio',
+  'sticker',
+  'location',
+  'redirection',
+  'template',
+] as const;
+
+export type MessageType = (typeof MESSAGE_TYPES)[number];
+
+export const areaSchema: CollectionSchema = {
+  collection: COLLECTIONS.areas,
+  validator: {
+    $jsonSchema: {
+      bsonType: 'object',
+      required: ['name', 'key', 'create_at'],
+      properties: {
+        name: { bsonType: 'string', minLength: 2 },
+        key: { bsonType: 'string', minLength: 1 },
+        ...AUDIT,
+      },
+    },
+  },
+  indexes: [{ keys: { key: 1 }, options: { unique: true, name: 'uniq_area_key' } }],
+};
+
+export const autoMessageSchema: CollectionSchema = {
+  collection: COLLECTIONS.auto_messages,
+  validator: {
+    $jsonSchema: {
+      bsonType: 'object',
+      required: ['key', 'title', 'content', 'create_at'],
+      properties: {
+        key: { bsonType: 'string', minLength: 1 },
+        title: { bsonType: 'string', minLength: 1 },
+        icon: { bsonType: ['string', 'null'] },
+        content: { bsonType: 'string', minLength: 1 },
+        actions: {
+          bsonType: ['array', 'null'],
+          description: 'Botones sincronizados desde el grafo del flujo (máximo 3)',
+          items: {
+            bsonType: 'object',
+            required: ['id', 'title'],
+            properties: {
+              type: { bsonType: 'string' },
+              id: { bsonType: 'string' },
+              title: { bsonType: 'string' },
+              target_message_key: { bsonType: ['string', 'null'] },
+            },
+          },
+        },
+        ...AUDIT,
+      },
+    },
+  },
+  indexes: [{ keys: { key: 1 }, options: { unique: true, name: 'uniq_auto_message_key' } }],
+};
+
+export const conversationSchema: CollectionSchema = {
+  collection: COLLECTIONS.conversations,
+  validator: {
+    $jsonSchema: {
+      bsonType: 'object',
+      required: ['phone', 'name', 'messages', 'area_id', 'create_at'],
+      properties: {
+        phone: { bsonType: 'string', minLength: 1, description: 'wa_id del cliente (con indicativo)' },
+        service_id: { bsonType: ['int', 'long', 'null'], description: 'Servicio de ms-service con ese teléfono' },
+        service_ids: {
+          bsonType: ['array', 'null'],
+          items: { bsonType: ['int', 'long'] },
+          description: 'Todos los servicios de ms-service que tienen ese teléfono',
+        },
+        name: { bsonType: 'string' },
+        area_id: { bsonType: 'objectId' },
+        pinned: { bsonType: ['bool', 'null'] },
+        bot_state: { bsonType: ['object', 'null'], description: 'Estado del semi-agente de respuestas automáticas' },
+        unread_count: { bsonType: ['int', 'long', 'null'] },
+        last_message: { bsonType: ['object', 'null'] },
+        last_message_at: DATE_OR_NULL,
+        create_at: { bsonType: 'date' },
+        update_at: DATE_OR_NULL,
+        messages: {
+          bsonType: 'array',
+          items: {
+            bsonType: 'object',
+            required: ['message_id', 'type', 'timestamp'],
+            properties: {
+              message_id: { bsonType: 'string' },
+              content: { bsonType: ['string', 'null'] },
+              type: { bsonType: 'string', enum: [...MESSAGE_TYPES] },
+              is_read: { bsonType: ['bool', 'null'], description: 'Opcional: la redirección no se marca como leída' },
+              status: {
+                bsonType: ['string', 'null'],
+                enum: ['sent', 'delivered', 'read', 'failed', null],
+                description: 'Estado de entrega en WhatsApp de los mensajes que salen',
+              },
+              timestamp: { bsonType: ['long', 'int', 'double'], description: 'Epoch en milisegundos' },
+              sender: {
+                bsonType: ['object', 'null'],
+                properties: {
+                  id: { bsonType: ['string', 'int', 'long'] },
+                  name: { bsonType: ['string', 'null'] },
+                  is_client: { bsonType: 'bool' },
+                },
+              },
+              redirection: {
+                bsonType: ['object', 'null'],
+                properties: {
+                  area: { bsonType: ['object', 'null'], description: 'Área destino del redireccionamiento' },
+                },
+              },
+              document_url: { bsonType: ['string', 'null'], description: 'Id del archivo en Meta' },
+              file_name: { bsonType: ['string', 'null'] },
+              mime_type: { bsonType: ['string', 'null'] },
+              location: { bsonType: ['object', 'null'] },
+              bot_key: { bsonType: ['string', 'null'], description: 'Llave del semi-agente que generó el mensaje' },
+              action_id: { bsonType: ['string', 'null'], description: 'Botón/lista interactiva elegida por el cliente' },
+              actions: { bsonType: ['array', 'null'] },
+              campaign_id: { bsonType: ['objectId', 'null'] },
+              reply_to: { bsonType: ['string', 'null'], description: 'wamid del mensaje citado' },
+              error: { bsonType: ['string', 'null'] },
+              update_at: DATE_OR_NULL,
+            },
+          },
+        },
+      },
+    },
+  },
+  indexes: [
+    { keys: { phone: 1 }, options: { unique: true, name: 'uniq_conversation_phone' } },
+    { keys: { service_id: 1 }, options: { name: 'idx_conversation_service_id' } },
+    { keys: { area_id: 1, pinned: -1, last_message_at: -1 }, options: { name: 'idx_conversation_area_order' } },
+    { keys: { area_id: 1, unread_count: 1 }, options: { name: 'idx_conversation_area_unread' } },
+    { keys: { 'messages.message_id': 1 }, options: { sparse: true, name: 'idx_conversation_message_id' } },
+  ],
+};
+
+export const flowSchema: CollectionSchema = {
+  collection: COLLECTIONS.flows,
+  validator: {
+    $jsonSchema: {
+      bsonType: 'object',
+      required: ['key', 'name', 'entry_message_key', 'regex_key', 'graph', 'active', 'create_at'],
+      properties: {
+        key: { bsonType: 'string', minLength: 1 },
+        name: { bsonType: 'string', minLength: 1 },
+        description: { bsonType: ['string', 'null'] },
+        active: { bsonType: 'bool' },
+        entry_message_key: { bsonType: 'string', minLength: 1 },
+        regex_key: {
+          bsonType: 'string',
+          minLength: 1,
+          description: 'Expresión regular que inicia el flujo (ej. hola|buenos días)',
+        },
+        graph: {
+          bsonType: 'object',
+          required: ['nodes', 'edges'],
+          properties: {
+            nodes: {
+              bsonType: 'array',
+              items: {
+                bsonType: 'object',
+                required: ['id', 'position', 'data'],
+                properties: {
+                  id: { bsonType: 'string', minLength: 1 },
+                  type: { bsonType: ['string', 'null'] },
+                  position: { bsonType: 'object' },
+                  data: { bsonType: 'object' },
+                },
+              },
+            },
+            edges: {
+              bsonType: 'array',
+              items: {
+                bsonType: 'object',
+                required: ['id', 'source', 'target'],
+                properties: {
+                  id: { bsonType: 'string', minLength: 1 },
+                  source: { bsonType: 'string', minLength: 1 },
+                  target: { bsonType: 'string', minLength: 1 },
+                },
+              },
+            },
+            viewport: { bsonType: ['object', 'null'] },
+          },
+        },
+        ...AUDIT,
+      },
+    },
+  },
+  indexes: [
+    { keys: { key: 1 }, options: { unique: true, name: 'uniq_conversation_flow_key' } },
+    { keys: { active: 1 }, options: { name: 'idx_conversation_flow_active' } },
+  ],
+};
+
+export const FLOW_USER_STATUSES = ['active', 'waiting_agent', 'closed'] as const;
+
+export const flowUserStateSchema: CollectionSchema = {
+  collection: COLLECTIONS.flow_user_states,
+  validator: {
+    $jsonSchema: {
+      bsonType: 'object',
+      required: ['user_id', 'current_message_key', 'variables', 'status', 'last_interaction_at'],
+      properties: {
+        _id: { bsonType: 'string', description: 'Igual a user_id' },
+        user_id: { bsonType: 'string', minLength: 1, description: 'wa_id del cliente' },
+        flow_key: { bsonType: ['string', 'null'] },
+        current_message_key: { bsonType: 'string', minLength: 1 },
+        variables: { bsonType: 'object' },
+        status: { bsonType: 'string', enum: [...FLOW_USER_STATUSES] },
+        conversation_id: { bsonType: ['objectId', 'null'] },
+        last_interaction_at: { bsonType: 'date' },
+        create_at: DATE_OR_NULL,
+        update_at: DATE_OR_NULL,
+      },
+    },
+  },
+  indexes: [
+    { keys: { status: 1 }, options: { name: 'idx_flow_user_state_status' } },
+    { keys: { flow_key: 1 }, options: { name: 'idx_flow_user_state_flow_key' } },
+    { keys: { last_interaction_at: -1 }, options: { name: 'idx_flow_user_state_last_interaction' } },
+  ],
+};
+
+export const mapNodeStatusSchema: CollectionSchema = {
+  collection: COLLECTIONS.map_node_statuses,
+  validator: {
+    $jsonSchema: {
+      bsonType: 'object',
+      required: ['description', 'create_at'],
+      properties: {
+        description: { bsonType: 'string', minLength: 1 },
+        color: { bsonType: ['string', 'null'] },
+        ...AUDIT,
+      },
+    },
+  },
+  indexes: [{ keys: { description: 1 }, options: { name: 'idx_map_node_status_description' } }],
+};
+
+export const CAMPAIGN_STATUSES = ['draft', 'scheduled', 'running', 'paused', 'completed', 'cancelled', 'failed'] as const;
+export type CampaignStatus = (typeof CAMPAIGN_STATUSES)[number];
+
+export const RECIPIENT_STATUSES = ['pending', 'sent', 'delivered', 'read', 'failed', 'skipped'] as const;
+export type RecipientStatus = (typeof RECIPIENT_STATUSES)[number];
+
+export const campaignSchema: CollectionSchema = {
+  collection: COLLECTIONS.campaigns,
+  validator: {
+    $jsonSchema: {
+      bsonType: 'object',
+      required: ['name', 'status', 'template_id', 'category_ids', 'create_at'],
+      properties: {
+        name: { bsonType: 'string', minLength: 1 },
+        description: { bsonType: ['string', 'null'] },
+        status: { bsonType: 'string', enum: [...CAMPAIGN_STATUSES] },
+        program_at: DATE_OR_NULL,
+        header_media_url: { bsonType: ['string', 'null'] },
+        daily_shipping_rate: { bsonType: ['int', 'long', 'null'], description: 'Máximo de envíos por día' },
+        template_id: { bsonType: 'objectId' },
+        category_ids: { bsonType: 'array', items: { bsonType: 'objectId' } },
+        total_recipients: { bsonType: ['int', 'long'] },
+        total_sent: { bsonType: ['int', 'long'] },
+        total_received: { bsonType: ['int', 'long'] },
+        total_read: { bsonType: ['int', 'long'] },
+        total_failed: { bsonType: ['int', 'long'] },
+        init_at: DATE_OR_NULL,
+        end_at: DATE_OR_NULL,
+        ...AUDIT,
+      },
+    },
+  },
+  indexes: [
+    { keys: { status: 1, program_at: 1 }, options: { name: 'idx_campaign_status_program' } },
+    { keys: { create_at: -1 }, options: { name: 'idx_campaign_create_at' } },
+  ],
+};
+
+export const TEMPLATE_HEADER_TYPES = ['NONE', 'TEXT', 'IMAGE', 'VIDEO', 'DOCUMENT'] as const;
+export const TEMPLATE_CATEGORIES = ['MARKETING', 'UTILITY', 'AUTHENTICATION'] as const;
+
+export const campaignTemplateSchema: CollectionSchema = {
+  collection: COLLECTIONS.campaign_templates,
+  validator: {
+    $jsonSchema: {
+      bsonType: 'object',
+      required: ['name', 'language', 'category', 'status', 'body_text', 'create_at'],
+      properties: {
+        meta_template_id: { bsonType: ['string', 'null'] },
+        name: { bsonType: 'string', pattern: '^[a-z0-9_]+$' },
+        language: { bsonType: 'string', minLength: 2 },
+        category: { bsonType: 'string', enum: [...TEMPLATE_CATEGORIES] },
+        status: { bsonType: 'string', description: 'Estado en Meta: APPROVED, PENDING, REJECTED, PAUSED, DISABLED o LOCAL' },
+        rejection_reason: { bsonType: ['string', 'null'] },
+        header_type: { bsonType: 'string', enum: [...TEMPLATE_HEADER_TYPES] },
+        header_text: { bsonType: ['string', 'null'] },
+        body_text: { bsonType: 'string', minLength: 1 },
+        footer_text: { bsonType: ['string', 'null'] },
+        buttons: { bsonType: ['array', 'null'] },
+        variable_ids: { bsonType: ['array', 'null'], items: { bsonType: 'objectId' } },
+        ...AUDIT,
+      },
+    },
+  },
+  indexes: [{ keys: { name: 1, language: 1 }, options: { unique: true, name: 'uniq_campaign_template_name_language' } }],
+};
+
+export const VARIABLE_COMPONENTS = ['header', 'body', 'button'] as const;
+export const VARIABLE_ORIGINS = ['static', 'service', 'client', 'recipient'] as const;
+
+export const campaignVariableSchema: CollectionSchema = {
+  collection: COLLECTIONS.campaign_variables,
+  validator: {
+    $jsonSchema: {
+      bsonType: 'object',
+      required: ['component', 'name', 'position', 'origin_type', 'create_at'],
+      properties: {
+        component: { bsonType: 'string', enum: [...VARIABLE_COMPONENTS] },
+        name: { bsonType: 'string', minLength: 1 },
+        position: { bsonType: ['int', 'long'], description: 'Número del parámetro: {{1}}, {{2}}… (en botones, índice del botón)' },
+        origin_type: { bsonType: 'string', enum: [...VARIABLE_ORIGINS] },
+        origin_field: { bsonType: ['string', 'null'], description: 'Campo del servicio/cliente, p. ej. client.full_name o code' },
+        default_value: { bsonType: ['string', 'null'] },
+        description: { bsonType: ['string', 'null'] },
+        ...AUDIT,
+      },
+    },
+  },
+  indexes: [{ keys: { name: 1 }, options: { name: 'idx_campaign_variable_name' } }],
+};
+
+export const campaignCategorySchema: CollectionSchema = {
+  collection: COLLECTIONS.campaign_categories,
+  validator: {
+    $jsonSchema: {
+      bsonType: 'object',
+      required: ['name', 'create_at'],
+      properties: {
+        name: { bsonType: 'string', minLength: 1 },
+        description: { bsonType: ['string', 'null'] },
+        service_ids: { bsonType: ['array', 'null'], items: { bsonType: ['int', 'long'] } },
+        phones: { bsonType: ['array', 'null'], items: { bsonType: 'string' } },
+        filters: { bsonType: ['array', 'null'], description: 'Filtros de búsqueda de ms-service' },
+        ...AUDIT,
+      },
+    },
+  },
+  indexes: [{ keys: { name: 1 }, options: { name: 'idx_campaign_category_name' } }],
+};
+
+export const campaignRecipientSchema: CollectionSchema = {
+  collection: COLLECTIONS.campaign_recipients,
+  validator: {
+    $jsonSchema: {
+      bsonType: 'object',
+      required: ['campaign_id', 'phone', 'status', 'create_at'],
+      properties: {
+        campaign_id: { bsonType: 'objectId' },
+        phone: { bsonType: 'string' },
+        service_id: { bsonType: ['int', 'long', 'null'] },
+        name: { bsonType: ['string', 'null'] },
+        data: { bsonType: ['object', 'null'], description: 'Datos del servicio/cliente para las variables' },
+        parameters: { bsonType: ['array', 'null'] },
+        status: { bsonType: 'string', enum: [...RECIPIENT_STATUSES] },
+        message_id: { bsonType: ['string', 'null'] },
+        error: { bsonType: ['string', 'null'] },
+        sent_at: DATE_OR_NULL,
+        delivered_at: DATE_OR_NULL,
+        read_at: DATE_OR_NULL,
+        failed_at: DATE_OR_NULL,
+        create_at: { bsonType: 'date' },
+        update_at: DATE_OR_NULL,
+      },
+    },
+  },
+  indexes: [
+    { keys: { campaign_id: 1, phone: 1 }, options: { unique: true, name: 'uniq_campaign_recipient_phone' } },
+    { keys: { campaign_id: 1, status: 1 }, options: { name: 'idx_campaign_recipient_status' } },
+    { keys: { message_id: 1 }, options: { sparse: true, name: 'idx_campaign_recipient_message_id' } },
+    { keys: { campaign_id: 1, sent_at: 1 }, options: { name: 'idx_campaign_recipient_sent_at' } },
+  ],
+};
+
+export const ALL_SCHEMAS: CollectionSchema[] = [
+  areaSchema,
+  autoMessageSchema,
+  conversationSchema,
+  flowSchema,
+  flowUserStateSchema,
+  mapNodeStatusSchema,
+  campaignSchema,
+  campaignTemplateSchema,
+  campaignVariableSchema,
+  campaignCategorySchema,
+  campaignRecipientSchema,
+];

@@ -1,0 +1,341 @@
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { APP_CONFIG, AppConfig } from '../config/env';
+import { AutoMessagesService } from '../auto-messages/auto-messages.service';
+import { BOT_SENDER, ConversationsService, ConversationSummary } from '../conversations/conversations.service';
+import type { FlowDoc, FlowGraph, FlowUserStateDoc, MessageDoc } from '../database/documents';
+import { MongoService } from '../database/mongo.service';
+import { FlowUserStatesService } from '../flows/flow-user-states.service';
+import { FlowsService } from '../flows/flows.service';
+import {
+  autoContinueKey,
+  automessageKeyFrom,
+  buttonsOf,
+  conditionAfter,
+  edgesFrom,
+  findAutomessageNode,
+  nodeMessageKey,
+  nodeType,
+  NODE_TYPES,
+  normalizeGraph,
+} from '../flows/flow-graph';
+import { buildReplyButtons, MetaClient } from '../integrations/meta.client';
+import { AUTO_MESSAGE_KEYS } from './auto-message-keys';
+import {
+  evaluateCondition,
+  extractIdentification,
+  extractPlanNumber,
+  isOnlyIdentification,
+  matchesRegexKey,
+  normalizeConditionType,
+  planLabel,
+} from './bot-helpers';
+import { ChatScheduleService } from './chat-schedule.service';
+import { ComboPayService } from './combopay.service';
+
+const CLIENT_NOT_FOUND =
+  'No encontramos facturas pendientes con esa cédula. Verifica el número e inténtalo de nuevo, o espera a un asesor.';
+const GENERAL_ERROR = 'Ocurrió un error al procesar tu solicitud. Un asesor te atenderá en breve.';
+/** WhatsApp puede descartar el segundo mensaje si va pegado al primero. */
+const CHAIN_DELAY_MS = 600;
+
+interface Transition {
+  via: 'button' | 'condition';
+  target_message_key: string;
+  action_id?: string;
+  condition_type?: string | null;
+  passed?: boolean;
+}
+
+export interface BotResult {
+  handled: boolean;
+  step?: string;
+  steps: string[];
+  via?: string;
+  started?: boolean;
+}
+
+export interface BotInput {
+  conversation: ConversationSummary;
+  content: string;
+  action_id: string | null;
+}
+
+/**
+ * Semi-agente de respuestas automáticas: fuera de horario manda la ausencia; en horario arranca el flujo
+ * cuyo regex_key coincide con el mensaje y avanza por botones o condiciones del grafo. El paso
+ * `link_pago_generado` busca las facturas de ComboPay por cédula y responde con los links de pago.
+ */
+@Injectable()
+export class BotService {
+  private readonly log = new Logger(BotService.name);
+
+  constructor(
+    private readonly mongo: MongoService,
+    private readonly conversations: ConversationsService,
+    private readonly flows: FlowsService,
+    private readonly states: FlowUserStatesService,
+    private readonly messages: AutoMessagesService,
+    private readonly schedule: ChatScheduleService,
+    private readonly combopay: ComboPayService,
+    private readonly meta: MetaClient,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
+  ) {}
+
+  get enabled(): boolean {
+    return this.config.chat.bot_enabled && this.meta.configured;
+  }
+
+  async handle({ conversation, content, action_id }: BotInput): Promise<BotResult> {
+    const open = this.schedule.isOpen();
+    const history = await this.history(conversation);
+    const waId = conversation.phone;
+    const state = await this.states.find(waId);
+    const lastBotKey = state?.current_message_key || lastBotMessageKey(history);
+
+    if (!open && !history.some((message) => !message.sender?.is_client && message.bot_key === AUTO_MESSAGE_KEYS.ABSENCE)) {
+      await this.sendAutoMessage(conversation, AUTO_MESSAGE_KEYS.ABSENCE);
+      return { handled: true, step: AUTO_MESSAGE_KEYS.ABSENCE, steps: [AUTO_MESSAGE_KEYS.ABSENCE] };
+    }
+
+    // Arranque: el primer flujo activo cuyo regex coincide (los distintos al principal van primero).
+    if (!action_id && open) {
+      for (const flow of await this.flows.activeFlows()) {
+        if (flow.graph && matchesRegexKey(content, flow.regex_key)) {
+          return this.start(flow, conversation);
+        }
+      }
+    }
+
+    const flow = await this.flowFor(state);
+    if (!flow?.graph) return { handled: false, steps: [] };
+
+    const inFlow =
+      Boolean(state?.current_message_key && (state.status === 'active' || state.status === 'waiting_agent')) ||
+      Boolean(lastBotKey && lastBotKey !== AUTO_MESSAGE_KEYS.ABSENCE);
+    // Si quedó atascado en un error_* sin salida automática, se evalúa desde el siguiente mensaje del grafo.
+    const recovery = lastBotKey?.startsWith('error_') ? autoContinueChain(flow.graph, lastBotKey)[0] ?? null : null;
+    const current = recovery || lastBotKey || flow.entry_message_key;
+
+    if (inFlow && (lastBotKey || action_id)) {
+      const transition = resolveTransition(flow.graph, current, content, action_id);
+      if (transition) return this.apply(flow, transition, content, conversation, state);
+
+      if (!action_id && (current === AUTO_MESSAGE_KEYS.PLAN_LIST || lastBotKey === AUTO_MESSAGE_KEYS.PLAN_LIST) && extractPlanNumber(content)) {
+        return this.apply(
+          flow,
+          { via: 'condition', target_message_key: AUTO_MESSAGE_KEYS.REQUEST_PLAN_ADDRESS, condition_type: 'plan_number_1_10', passed: true },
+          content,
+          conversation,
+          state,
+        );
+      }
+      // Después de pedir barrio y dirección, cualquier texto libre se toma como la dirección para cobertura.
+      if (
+        !action_id &&
+        lastBotKey === AUTO_MESSAGE_KEYS.REQUEST_PLAN_ADDRESS &&
+        content.trim() &&
+        !extractPlanNumber(content) &&
+        !isOnlyIdentification(content)
+      ) {
+        return this.apply(
+          flow,
+          { via: 'condition', target_message_key: AUTO_MESSAGE_KEYS.COVERAGE_ADVISOR_CONTACT, condition_type: 'address_provided', passed: true },
+          content,
+          conversation,
+          state,
+        );
+      }
+    }
+    return { handled: false, steps: [] };
+  }
+
+  private async start(flow: FlowDoc, conversation: ConversationSummary): Promise<BotResult> {
+    const entry = resolveEntryMessage(flow);
+    await this.states.save({
+      user_id: conversation.phone,
+      conversation_id: conversation._id,
+      flow_key: flow.key,
+      current_message_key: entry,
+      variables: {},
+      status: 'active',
+    });
+    await this.sendFlowMessage(flow.graph, conversation, entry, {});
+    return { handled: true, step: entry, steps: [entry], started: true };
+  }
+
+  private async apply(flow: FlowDoc, transition: Transition, content: string, conversation: ConversationSummary, state: FlowUserStateDoc | null): Promise<BotResult> {
+    const variables = transitionVariables(transition, content, state?.variables ?? {}, state?.current_message_key ?? null);
+    const target = transition.target_message_key;
+
+    if (target === AUTO_MESSAGE_KEYS.PAYMENT_LINK_GENERATED && (variables.identification || extractIdentification(content))) {
+      const identification = String(variables.identification || extractIdentification(content));
+      await this.states.save({ user_id: conversation.phone, conversation_id: conversation._id, flow_key: flow.key, current_message_key: target, variables, status: 'active' });
+      await this.paymentLinks(conversation, identification);
+      return { handled: true, step: target, steps: [target], via: transition.via };
+    }
+
+    const chain = autoContinueChain(flow.graph, target);
+    const finalKey = chain[chain.length - 1] ?? target;
+    const terminal = isTerminal(flow.graph, target) || isTerminal(flow.graph, finalKey);
+    if (target.startsWith('error_') && chain.length === 0) {
+      this.log.warn(`"${target}" no tiene salida automática; el cliente puede quedar atascado. Conéctalo a otro mensaje sin botón.`);
+    }
+    await this.states.save({
+      user_id: conversation.phone,
+      conversation_id: conversation._id,
+      flow_key: flow.key,
+      current_message_key: finalKey,
+      variables,
+      status: terminal ? 'waiting_agent' : 'active',
+    });
+    const steps = [target];
+    await this.sendFlowMessage(flow.graph, conversation, target, variables);
+    for (const next of chain) {
+      await new Promise((resolve) => setTimeout(resolve, CHAIN_DELAY_MS));
+      await this.sendFlowMessage(flow.graph, conversation, next, variables);
+      steps.push(next);
+    }
+    return { handled: true, step: finalKey, steps, via: transition.via };
+  }
+
+  private async paymentLinks(conversation: ConversationSummary, identification: string): Promise<void> {
+    try {
+      const result = await this.combopay.byIdentification(identification);
+      if (!result) {
+        await this.sendBotMessage(conversation, CLIENT_NOT_FOUND, null);
+        return;
+      }
+      const links = this.combopay.paymentLinks(result.invoices);
+      const first = result.invoices[0];
+      const content = await this.messages.render(AUTO_MESSAGE_KEYS.PAYMENT_LINK_GENERATED, {
+        name: first.name,
+        identification: result.identification,
+        phone: first.phone || 'N/A',
+        links_title: links.length > 1 ? 'Links de pago' : 'Link de pago',
+        links: links.length > 1 ? links.map((link, index) => `${index + 1}. ${link}`).join('\n') : links[0] ?? '',
+      });
+      await this.sendBotMessage(conversation, content, AUTO_MESSAGE_KEYS.PAYMENT_LINK_GENERATED);
+    } catch (error) {
+      this.log.warn(`No se pudo generar el link de pago: ${error.message}`);
+      await this.sendBotMessage(conversation, GENERAL_ERROR, null);
+    }
+  }
+
+  private async sendAutoMessage(conversation: ConversationSummary, key: string, variables: Record<string, unknown> = {}): Promise<void> {
+    await this.sendBotMessage(conversation, await this.messages.render(key, variables), key);
+  }
+
+  private async sendFlowMessage(graph: FlowGraph, conversation: ConversationSummary, key: string, variables: Record<string, unknown>): Promise<void> {
+    const node = findAutomessageNode(graph, key);
+    const actions = node ? buttonsOf(graph, node.id).map((button) => ({ id: button.action_id, title: button.title })) : [];
+    await this.sendBotMessage(conversation, await this.messages.render(key, variables), key, actions);
+  }
+
+  /** Envía por WhatsApp (con botones si hay) y guarda el mensaje del bot en la conversación. */
+  async sendBotMessage(conversation: ConversationSummary, content: string, botKey: string | null, actions: { id: string; title: string }[] = []): Promise<void> {
+    const buttons = buildReplyButtons(actions);
+    const wamid = buttons.length ? await this.meta.sendButtons(conversation.phone, content, buttons) : await this.meta.sendText(conversation.phone, content);
+    const message: MessageDoc = {
+      message_id: wamid,
+      content: buttons.length ? `${content}\n\n[${buttons.map((button) => button.title).join(' | ')}]` : content,
+      type: 'text',
+      is_read: false,
+      status: 'sent',
+      timestamp: Date.now(),
+      sender: BOT_SENDER,
+      bot_key: botKey,
+      actions: buttons.length ? buttons.map((button) => ({ type: 'reply', ...button })) : null,
+    };
+    await this.conversations.recordOutbound(conversation._id, message, 'bot');
+  }
+
+  private async flowFor(state: FlowUserStateDoc | null): Promise<FlowDoc | null> {
+    if (state?.flow_key) {
+      const flow = await this.flows.activeByKey(state.flow_key);
+      if (flow?.graph) return flow;
+    }
+    return this.flows.activeByKey(null);
+  }
+
+  private async history(conversation: ConversationSummary): Promise<MessageDoc[]> {
+    const doc = await this.mongo.conversations.findOne({ _id: conversation._id }, { projection: { messages: { $slice: -200 } } });
+    return [...(doc?.messages ?? [])].sort((a, b) => a.timestamp - b.timestamp);
+  }
+}
+
+function lastBotMessageKey(history: MessageDoc[]): string | null {
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    const message = history[index];
+    if (message.type === 'redirection') continue;
+    if (!message.sender?.is_client) return message.bot_key ?? null;
+  }
+  return null;
+}
+
+function isTerminal(graph: FlowGraph, key: string): boolean {
+  return Boolean(findAutomessageNode(graph, key)?.data?.ends_flow);
+}
+
+/** Cadena de saltos automáticos automessage → automessage (máximo 5). */
+export function autoContinueChain(graph: FlowGraph, start: string, max = 5): string[] {
+  const steps: string[] = [];
+  const visited = new Set<string>();
+  let current: string | null = start;
+  for (let index = 0; index < max && current && !visited.has(current); index++) {
+    visited.add(current);
+    const node = findAutomessageNode(graph, current);
+    if (!node) break;
+    const next = autoContinueKey(graph, node.id);
+    if (!next || visited.has(next)) break;
+    steps.push(next);
+    current = next;
+  }
+  return steps;
+}
+
+/** Mensaje de entrada: entry_message_key si tiene botones; si no, el primer mensaje con botones (el menú). */
+export function resolveEntryMessage(flow: FlowDoc): string {
+  const configured = flow.entry_message_key.trim();
+  const node = findAutomessageNode(flow.graph, configured);
+  if (node && buttonsOf(flow.graph, node.id).length > 0) return configured;
+  const menu = normalizeGraph(flow.graph).nodes.find((item) => nodeType(item) === NODE_TYPES.AUTOMESSAGE && buttonsOf(flow.graph, item.id).length > 0);
+  return (menu && nodeMessageKey(menu)) || configured;
+}
+
+export function resolveTransition(graph: FlowGraph, currentKey: string, content: string, actionId: string | null): Transition | null {
+  const node = findAutomessageNode(graph, currentKey);
+  if (!node) return null;
+  if (actionId) {
+    const target = buttonsOf(graph, node.id).find((button) => button.action_id === actionId)?.target_message_key;
+    if (target) return { via: 'button', target_message_key: target, action_id: actionId };
+  }
+  const condition = conditionAfter(graph, node.id);
+  if (!condition?.condition_type) return null;
+  const passed = evaluateCondition(condition.condition_type, content);
+  const handle = passed ? 'si' : 'no';
+  const outgoing = edgesFrom(graph, condition.node_id);
+  const branch = outgoing.find((edge) => edge.sourceHandle === handle) ?? outgoing.find((edge) => String(edge.label ?? '').toLowerCase() === handle);
+  const target = branch ? automessageKeyFrom(graph, branch.target) : null;
+  return target ? { via: 'condition', target_message_key: target, condition_type: condition.condition_type, passed } : null;
+}
+
+export function transitionVariables(transition: Transition, content: string, current: Record<string, unknown>, currentKey: string | null): Record<string, unknown> {
+  const variables = { ...current };
+  const condition = normalizeConditionType(transition.condition_type);
+  const text = content.trim();
+  if (transition.via === 'condition' && condition === 'plan_number_1_10') {
+    const plan = extractPlanNumber(content);
+    if (plan) {
+      variables.plan_number = plan;
+      variables.plan = planLabel(plan);
+    }
+  }
+  if (transition.via === 'condition' && condition === 'identification_valid') {
+    const identification = extractIdentification(content);
+    if (identification) variables.identification = identification;
+  }
+  if (text && (currentKey === AUTO_MESSAGE_KEYS.REQUEST_PLAN_ADDRESS || transition.target_message_key === AUTO_MESSAGE_KEYS.COVERAGE_ADVISOR_CONTACT)) {
+    variables.address = text;
+  }
+  return variables;
+}

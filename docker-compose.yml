@@ -1,0 +1,59 @@
+services:
+  ms-message:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      APP_SEED: ${APP_SEED:-true}
+      TIMEZONE: ${TIMEZONE:-America/Bogota}
+      PORT: 8041
+      MONGO_URL: mongodb://mongo:27017
+      MONGO_DATABASE: ${MONGO_DATABASE:-ms-message}
+      MS_SERVICE_URL: ${MS_SERVICE_URL:-http://host.docker.internal:8007}
+      MS_USER_URL: ${MS_USER_URL:-http://host.docker.internal:8005}
+      MS_TICKET_URL: ${MS_TICKET_URL:-http://host.docker.internal:8031}
+      MS_WORK_URL: ${MS_WORK_URL:-http://host.docker.internal:8032}
+      META_GRAPH_URL: ${META_GRAPH_URL:-https://graph.facebook.com/v21.0}
+      META_TOKEN: ${META_TOKEN:-}
+      META_NUMBER_ID: ${META_NUMBER_ID:-}
+      META_WABA_ID: ${META_WABA_ID:-}
+      META_VERIFY_TOKEN: ${META_VERIFY_TOKEN:-}
+      META_APP_SECRET: ${META_APP_SECRET:-}
+      DEFAULT_AREA_KEY: ${DEFAULT_AREA_KEY:-general}
+      PHONE_COUNTRY_CODE: ${PHONE_COUNTRY_CODE:-57}
+      CHAT_SCHEDULE_FILE: config/chat-schedule.json
+      COMBOPAY_DIRECTORY: /app/data/combopay
+      COMBOPAY_BASE_URL: ${COMBOPAY_BASE_URL:-}
+      COMBOPAY_ORGANIZATION: ${COMBOPAY_ORGANIZATION:-}
+      TICKET_ORIGIN_ID: ${TICKET_ORIGIN_ID:-}
+      CAMPAIGN_TICK_MS: ${CAMPAIGN_TICK_MS:-60000}
+      CAMPAIGN_BATCH_SIZE: ${CAMPAIGN_BATCH_SIZE:-50}
+    ports:
+      - "8041:8041"
+    volumes:
+      - ./config:/app/config:ro
+      - combopay:/app/data/combopay
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      mongo:
+        condition: service_healthy
+    restart: unless-stopped
+
+  mongo:
+    image: mongo:7
+    ports:
+      - "27041:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.runCommand({ ping: 1 }).ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  mongo_data:
+  combopay:

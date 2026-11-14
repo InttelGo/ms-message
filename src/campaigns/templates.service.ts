@@ -1,0 +1,217 @@
+import { Injectable } from '@nestjs/common';
+import type { Filter, ObjectId } from 'mongodb';
+import { BadRequest, Conflict, NotFound } from '../common/exceptions';
+import { toObjectId } from '../common/object-id';
+import { Page, PageQuery, paginate } from '../common/pagination';
+import { AUDIT_COLUMNS, buildFilter, SearchFilter } from '../common/search';
+import type { CampaignTemplateDoc, CampaignVariableDoc, TemplateButton } from '../database/documents';
+import { MongoService } from '../database/mongo.service';
+import { MetaClient } from '../integrations/meta.client';
+import { UserClient } from '../integrations/user.client';
+import { CreateTemplateDto, UpdateTemplateDto } from './campaign.dto';
+import { countParameters } from './template-payload';
+
+const COLUMNS = {
+  ...AUDIT_COLUMNS,
+  meta_template_id: { type: 'string' as const },
+  name: { type: 'string' as const },
+  language: { type: 'string' as const },
+  category: { type: 'string' as const },
+  status: { type: 'string' as const },
+  header_type: { type: 'string' as const },
+  body_text: { type: 'string' as const },
+};
+const PAGE = { sortable: ['id', 'name', 'language', 'category', 'status', 'create_at', 'update_at'], default_sort: 'create_at', default_order: 'desc' as const };
+const ALIVE: Filter<CampaignTemplateDoc> = { delete_at: null };
+
+/** Plantillas de WhatsApp: se crean aquí y se envían a revisión, o se traen de Meta (sincronizar). */
+@Injectable()
+export class TemplatesService {
+  constructor(
+    private readonly mongo: MongoService,
+    private readonly users: UserClient,
+    private readonly meta: MetaClient,
+  ) {}
+
+  async list(query: PageQuery, filters?: SearchFilter[]): Promise<Page<CampaignTemplateDoc>> {
+    const filter = { $and: [ALIVE, buildFilter(filters, COLUMNS)] } as Filter<CampaignTemplateDoc>;
+    const page = await paginate(this.mongo.campaignTemplates, filter, query, PAGE);
+    return { ...page, items: await this.users.attach(page.items) };
+  }
+
+  /** Solo las aprobadas: son las que se pueden enviar. */
+  async select(): Promise<{ items: { value: string; label: string; language: string; parameters: number }[] }> {
+    const rows = await this.mongo.campaignTemplates.find({ ...ALIVE, status: 'APPROVED' }).sort({ name: 1 }).toArray();
+    return {
+      items: rows.map((row) => ({ value: row._id.toHexString(), label: row.name, language: row.language, parameters: countParameters(row.body_text) })),
+    };
+  }
+
+  async get(id: string | ObjectId): Promise<CampaignTemplateDoc & { variables: CampaignVariableDoc[] }> {
+    const template = await this.mongo.campaignTemplates.findOne({ _id: toObjectId(id), delete_at: null });
+    if (!template) throw new NotFound('La plantilla no existe');
+    const variables = await this.variablesOf(template);
+    return { ...(await this.users.attach([template]))[0], variables };
+  }
+
+  async variablesOf(template: CampaignTemplateDoc): Promise<CampaignVariableDoc[]> {
+    const ids = template.variable_ids ?? [];
+    if (ids.length === 0) return [];
+    const rows = await this.mongo.campaignVariables.find({ _id: { $in: ids }, delete_at: null }).toArray();
+    const byId = new Map(rows.map((row) => [row._id.toHexString(), row]));
+    return ids.map((id) => byId.get(id.toHexString())).filter((row): row is CampaignVariableDoc => Boolean(row));
+  }
+
+  async create(body: CreateTemplateDto, actorId: number) {
+    const language = body.language?.trim() || 'es';
+    if (await this.mongo.campaignTemplates.findOne({ name: body.name, language })) {
+      throw new Conflict(`Ya existe la plantilla ${body.name} (${language})`);
+    }
+    const doc = {
+      meta_template_id: null,
+      name: body.name,
+      language,
+      category: body.category,
+      status: 'LOCAL',
+      rejection_reason: null,
+      header_type: body.header_type ?? 'NONE',
+      header_text: body.header_text?.trim() || null,
+      body_text: body.body_text,
+      footer_text: body.footer_text?.trim() || null,
+      buttons: (body.buttons ?? []) as TemplateButton[],
+      variable_ids: await this.variableIds(body.variable_ids),
+      create_at: new Date(),
+      create_by: actorId,
+      update_at: null,
+      update_by: null,
+      delete_at: null,
+    };
+    const { insertedId } = await this.mongo.campaignTemplates.insertOne(doc as unknown as CampaignTemplateDoc);
+    return this.get(insertedId);
+  }
+
+  /** Una plantilla aprobada en Meta solo admite cambiar sus variables (el texto lo revisa Meta). */
+  async update(id: string, body: UpdateTemplateDto, actorId: number) {
+    const current = await this.get(id);
+    const changes: Partial<CampaignTemplateDoc> = {};
+    const locked = current.status !== 'LOCAL' && current.status !== 'REJECTED';
+    const textual = ['category', 'header_type', 'header_text', 'body_text', 'footer_text', 'buttons'] as const;
+    if (locked && textual.some((field) => body[field] !== undefined)) {
+      throw new Conflict(`La plantilla está ${current.status} en Meta: solo se pueden cambiar sus variables`);
+    }
+    if (body.category !== undefined) changes.category = body.category;
+    if (body.header_type !== undefined) changes.header_type = body.header_type;
+    if (body.header_text !== undefined) changes.header_text = body.header_text?.trim() || null;
+    if (body.body_text !== undefined) changes.body_text = body.body_text;
+    if (body.footer_text !== undefined) changes.footer_text = body.footer_text?.trim() || null;
+    if (body.buttons !== undefined) changes.buttons = body.buttons as TemplateButton[];
+    if (body.variable_ids !== undefined) changes.variable_ids = await this.variableIds(body.variable_ids);
+    if (Object.keys(changes).length === 0) throw new BadRequest('No hay campos por actualizar');
+    await this.mongo.campaignTemplates.updateOne({ _id: current._id }, { $set: { ...changes, update_at: new Date(), update_by: actorId } });
+    return this.get(id);
+  }
+
+  async remove(id: string, actorId: number): Promise<{ message: string }> {
+    const current = await this.get(id);
+    const used = await this.mongo.campaigns.countDocuments({ template_id: current._id, delete_at: null, status: { $in: ['scheduled', 'running', 'paused'] } });
+    if (used > 0) throw new Conflict('Hay campañas en curso con esta plantilla');
+    await this.mongo.campaignTemplates.updateOne({ _id: current._id }, { $set: { delete_at: new Date(), update_at: new Date(), update_by: actorId } });
+    return { message: `Plantilla ${current.name} eliminada` };
+  }
+
+  /** Envía la plantilla a revisión de Meta (encabezado de texto; las de imagen/video se crean en Meta y se sincronizan). */
+  async submit(id: string, actorId: number) {
+    const template = await this.get(id);
+    if (!['LOCAL', 'REJECTED'].includes(template.status)) {
+      throw new Conflict(`La plantilla ya está en Meta (${template.status})`);
+    }
+    if (['IMAGE', 'VIDEO', 'DOCUMENT'].includes(template.header_type)) {
+      throw new BadRequest('Las plantillas con encabezado multimedia se crean en Meta Business Manager y luego se sincronizan');
+    }
+    const example = (component: string, count: number) =>
+      Array.from({ length: count }, (_, index) => {
+        const variable = template.variables.find((item) => item.component === component && item.position === index + 1);
+        return variable?.default_value || variable?.name || `valor${index + 1}`;
+      });
+    const components: unknown[] = [];
+    if (template.header_type === 'TEXT' && template.header_text) {
+      const count = countParameters(template.header_text);
+      components.push({ type: 'HEADER', format: 'TEXT', text: template.header_text, ...(count ? { example: { header_text: example('header', count) } } : {}) });
+    }
+    const bodyCount = countParameters(template.body_text);
+    components.push({ type: 'BODY', text: template.body_text, ...(bodyCount ? { example: { body_text: [example('body', bodyCount)] } } : {}) });
+    if (template.footer_text) components.push({ type: 'FOOTER', text: template.footer_text });
+    if (template.buttons?.length) {
+      components.push({
+        type: 'BUTTONS',
+        buttons: template.buttons.map((button) => ({
+          type: button.type,
+          text: button.text,
+          ...(button.url ? { url: button.url } : {}),
+          ...(button.phone_number ? { phone_number: button.phone_number } : {}),
+        })),
+      });
+    }
+    const result = await this.meta.createTemplate({ name: template.name, language: template.language, category: template.category, components });
+    await this.mongo.campaignTemplates.updateOne(
+      { _id: template._id },
+      {
+        $set: {
+          meta_template_id: result?.id ? String(result.id) : null,
+          status: String(result?.status ?? 'PENDING').toUpperCase(),
+          category: String(result?.category ?? template.category).toUpperCase(),
+          rejection_reason: null,
+          update_at: new Date(),
+          update_by: actorId,
+        },
+      },
+    );
+    return this.get(id);
+  }
+
+  /** Trae de Meta todas las plantillas de la cuenta y actualiza estado, textos y botones. */
+  async sync(actorId: number): Promise<{ created: number; updated: number; total: number }> {
+    const remote = await this.meta.listTemplates();
+    let created = 0;
+    let updated = 0;
+    const now = new Date();
+    for (const item of remote) {
+      const components: any[] = item?.components ?? [];
+      const header = components.find((component) => component.type === 'HEADER');
+      const body = components.find((component) => component.type === 'BODY');
+      const footer = components.find((component) => component.type === 'FOOTER');
+      const buttons = components.find((component) => component.type === 'BUTTONS')?.buttons ?? [];
+      const fields = {
+        meta_template_id: item.id ? String(item.id) : null,
+        category: String(item.category ?? 'MARKETING').toUpperCase(),
+        status: String(item.status ?? 'PENDING').toUpperCase(),
+        rejection_reason: item.rejected_reason && item.rejected_reason !== 'NONE' ? String(item.rejected_reason) : null,
+        header_type: header ? String(header.format ?? 'TEXT').toUpperCase() : 'NONE',
+        header_text: header?.text ?? null,
+        body_text: body?.text ?? '',
+        footer_text: footer?.text ?? null,
+        buttons: buttons.map((button: any) => ({ type: button.type, text: button.text, url: button.url ?? null, phone_number: button.phone_number ?? null })),
+      };
+      if (!fields.body_text) continue;
+      const result = await this.mongo.campaignTemplates.updateOne(
+        { name: item.name, language: item.language },
+        {
+          $set: { ...fields, delete_at: null, update_at: now, update_by: actorId },
+          $setOnInsert: { name: item.name, language: item.language, variable_ids: [], create_at: now, create_by: actorId },
+        },
+        { upsert: true },
+      );
+      if (result.upsertedCount) created++;
+      else if (result.modifiedCount) updated++;
+    }
+    return { created, updated, total: remote.length };
+  }
+
+  private async variableIds(ids: string[] | undefined): Promise<ObjectId[]> {
+    const objectIds = (ids ?? []).map((id) => toObjectId(id, 'variable_ids'));
+    if (objectIds.length === 0) return [];
+    const found = await this.mongo.campaignVariables.countDocuments({ _id: { $in: objectIds }, delete_at: null });
+    if (found !== new Set(objectIds.map(String)).size) throw new NotFound('Alguna de las variables no existe');
+    return objectIds;
+  }
+}

@@ -1,0 +1,545 @@
+# ms-message
+
+Microservicio del chat de WhatsApp de Inttelgo en **NestJS** y **MongoDB**. Se queda con lo que era del chat en `backend_pipelines`: conversaciones y mensajes, áreas, mensajes automáticos, flujos del bot y el estado de cada cliente en el flujo, estados del mapa de nodos, el webhook de Meta y el módulo nuevo de **campañas** (plantillas, variables, audiencias y envíos masivos).
+
+La autenticación no vive aquí. `proxy-meta` valida la sesión y reenvía `X-User-Id` en las escrituras; también es el **puente del socket** entre el App y este servicio. ms-message no debe quedar expuesto a Internet: confía en el `X-User-Id` que pone el proxy.
+
+Todo va en inglés y en snake_case: rutas, campos, colecciones y eventos.
+
+Lo que no es de este dominio se consulta por HTTP:
+
+| Dato | Servicio | Variable |
+| --- | --- | --- |
+| Servicio del cliente por teléfono (`number`), datos del servicio y su cliente, audiencias de campañas | `ms-service` | `MS_SERVICE_URL` |
+| Usuario (asesor que escribe, `create_by`, `update_by`, quién está escribiendo) | `ms-user` | `MS_USER_URL` |
+| Tickets del servicio: consultar y crear desde el chat | `ms-ticket` | `MS_TICKET_URL` |
+| Tareas del servicio: consultar y crear desde el chat | `ms-work` | `MS_WORK_URL` |
+| WhatsApp Cloud API: enviar, multimedia, confirmación de lectura, plantillas | Meta (Graph API) | `META_*` |
+
+## Qué entra
+
+- **Conversaciones**: llegan por el webhook; la primera vez que escribe un teléfono se crea la conversación en el área por defecto y se busca en ms-service el servicio que tiene ese teléfono (`service_id`, y todos en `service_ids`). Al consultarla por id se traen los datos del servicio (código de cuenta, dirección, plan, cliente…).
+- **Mensajes**: paginados desde el más reciente, búsqueda, envío (texto, imagen, documento, video, audio, sticker, ubicación, plantilla), subida y descarga de multimedia, marcar leído (uno o todos). La consulta de mensajes trae `typing_users`: los asesores que están escribiendo en ese momento.
+- **Redirección**: pasa la conversación a otra área; el mensaje guarda solo el área destino y el contenido.
+- **Procesos del cliente**: tickets (ms-ticket) y tareas (ms-work) del servicio de la conversación.
+- **Áreas**, **mensajes automáticos**, **estados del mapa de nodos**: catálogos con baja lógica.
+- **Flujos** (React Flow) y **estado del cliente en el flujo**; el **bot** responde fuera de horario, arranca el flujo cuyo `regex_key` coincide, avanza por botones y condiciones, y en `link_pago_generado` busca las facturas de ComboPay por cédula.
+- **Campañas**: plantillas (crear y enviar a revisión de Meta, o sincronizar desde Meta), variables, categorías (audiencias), campañas con programación y tope diario, destinatarios con su estado de entrega (enviado, entregado, leído, fallido).
+- **Socket.IO**: mensajes en tiempo real, presencia y "escribiendo".
+
+## Qué queda afuera
+
+- Estadísticas del chat (`/chat/statistic`, `conversation_stats_daily`): siguen en el monolito; se pueden calcular sobre esta base más adelante.
+- Respuestas rápidas, contacto y configuración de credenciales desde el App (las credenciales de Meta van en variables de entorno y el horario en `CHAT_SCHEDULE_FILE`).
+
+## Reglas
+
+**Teléfono y servicio.** La conversación se identifica por `phone` (el `wa_id`, con indicativo; único). Al crearla se busca en ms-service con el filtro `number` en sus formas `573001112233`, `+573001112233` y `3001112233`. Si hay varios servicios, `service_id` es el más reciente y `service_ids` los trae todos; el asesor puede cambiarlo con `PUT /conversations/{id}`. Si ms-service no responde, la conversación se crea sin servicio y se vuelve a buscar cada vez que se consulta por id. `POST /conversations/{id}/service/refresh` fuerza la búsqueda.
+
+**Nombre.** El nombre del cliente en ms-service; si no hay servicio, el nombre del perfil de WhatsApp; si no, el teléfono.
+
+**No leídos.** `unread_count` cuenta los mensajes del cliente sin leer y se recalcula en cada cambio. `GET /conversations?read=unread` y `/conversations/status` lo usan.
+
+**Redirección.** `POST /conversations/{id}/redirection` con `area_id` y `content`. Cambia `area_id` y agrega un mensaje `type: "redirection"` con `content` y `redirection: { area: { id, name, key } }`. Las redirecciones no salen en la línea de mensajes (vienen en `redirections` del detalle) salvo con `include_redirections=true`.
+
+**Escribiendo.** El App avisa por socket (`conversation:typing`). Cada aviso dura 5 s; `GET /conversations/{id}/messages` devuelve `typing_users: [{ id, name }]` con los nombres de ms-user.
+
+**Estados de entrega.** Los `statuses` del webhook actualizan `status` del mensaje (`sent`, `delivered`, `read`, `failed`) y, si el mensaje es de una campaña, el destinatario y los totales (cada destinatario cuenta una sola vez por estado).
+
+**Bot.** Corre aparte del webhook (el webhook responde de inmediato). Fuera de horario manda `ausencia` una vez. En horario arranca el primer flujo activo cuyo `regex_key` coincide (los distintos a `flujo_principal` van primero) y sigue los botones (`action_id`) o la condición del nodo (`identification_valid`, `valid_number`, `plan_number_1_10`; salidas `si` / `no`). Un automessage sin salidas termina el flujo y el cliente queda `waiting_agent`. Variables del link de pago: `{{name}}`, `{{identification}}`, `{{phone}}`, `{{links_title}}`, `{{links}}`.
+
+**Campañas.** `draft` → `start` arma los destinatarios (únicos por teléfono) y la deja `scheduled` (si `program_at` es futuro) o `running`. Cada `CAMPAIGN_TICK_MS` el worker envía hasta `CAMPAIGN_BATCH_SIZE` por campaña respetando `daily_shipping_rate` (día de Bogotá). Sin pendientes queda `completed`. `pause`, `resume` y `cancel` (los pendientes pasan a `skipped`). Si el cliente ya tiene chat, la plantilla enviada queda en su conversación.
+
+**Variables de plantilla.** Cada variable llena un `{{n}}` (`position`) del `header`, `body` o el parámetro de un botón URL (`position` = índice del botón). El valor sale de `origin_type`: `static` (`default_value`), `service` (campo del servicio: `code`, `address`, `account_number`, `neighborhood`, `plan.megas`…), `client` (`full_name`, `identification`) o `recipient` (`name`, `phone`). Sin valor se usa `default_value` y si no hay, `-`.
+
+## Ejecutar
+
+```bash
+cp .env.example .env
+npm install
+npm run start:dev
+```
+
+O el entorno completo (MongoDB incluido, publica el `27041`):
+
+```bash
+docker compose up --build
+```
+
+Puerto `8041`. Salud: `GET /health`. Necesita MongoDB 6 o superior.
+
+Con `APP_SEED=true` se crean, si no existen, las áreas `general`, `ventas`, `soporte`, `facturacion`, `solicitudes`, `quejas` y los mensajes automáticos que usa el bot.
+
+Pruebas (la de punta a punta usa un MongoDB real en `MONGO_TEST_URL`, por defecto `mongodb://localhost:27099`):
+
+```bash
+docker run -d --name ms-message-mongo-test -p 27099:27017 mongo:7
+npm test
+```
+
+## Esquemas (MongoDB)
+
+| Colección | Documento |
+| --- | --- |
+| `areas` | `name`, `key` (único), auditoría |
+| `auto_messages` | `key` (único), `title`, `icon`, `content`, `actions` (botones sincronizados desde el flujo), auditoría |
+| `conversation` | `phone` (único), `service_id`, `service_ids`, `name`, `area_id`, `pinned`, `bot_state`, `unread_count`, `last_message`, `last_message_at`, `messages[]`, `create_at`, `update_at` |
+| `conversation.messages[]` | `message_id`, `content`, `type` (`text`, `image`, `document`, `video`, `audio`, `sticker`, `location`, `redirection`, `template`), `is_read`, `status`, `timestamp` (epoch ms), `sender { id, name, is_client }`, `redirection { area }`, `document_url` (id del archivo en Meta), `file_name`, `mime_type`, `location`, `bot_key`, `action_id`, `actions`, `campaign_id`, `reply_to`, `error` |
+| `conversation_flows` | `key` (único), `name`, `description`, `active`, `entry_message_key`, `regex_key`, `graph { nodes, edges, viewport }`, auditoría |
+| `flow_user_states` | `_id` = `user_id` (wa_id), `flow_key`, `current_message_key`, `variables`, `status` (`active`, `waiting_agent`, `closed`), `conversation_id`, `last_interaction_at` |
+| `map_node_statuses` | `description`, `color`, auditoría |
+| `campaigns` | `name`, `description`, `status`, `program_at`, `header_media_url`, `daily_shipping_rate`, `template_id`, `category_ids`, `total_recipients`, `total_sent`, `total_received`, `total_read`, `total_failed`, `init_at`, `end_at`, auditoría |
+| `campaign_templates` | `meta_template_id`, `name`, `language`, `category`, `status`, `rejection_reason`, `header_type`, `header_text`, `body_text`, `footer_text`, `buttons`, `variable_ids`, auditoría |
+| `campaign_variables` | `component`, `name`, `position`, `origin_type`, `origin_field`, `default_value`, `description`, auditoría |
+| `campaign_categories` | `name`, `description`, `service_ids`, `phones`, `filters` (filtros de ms-service), auditoría |
+| `campaign_recipients` | `campaign_id`, `phone`, `service_id`, `name`, `data`, `parameters`, `status`, `message_id`, `error`, `sent_at`, `delivered_at`, `read_at`, `failed_at` |
+
+Auditoría: `create_at`, `create_by`, `update_at`, `update_by`, `delete_at` (baja lógica). Los validadores `$jsonSchema` y los índices se aplican al arrancar (`src/database/schemas.ts`).
+
+**Grafo del flujo.** Es el JSON de React Flow (`@xyflow/react`): las claves estructurales son las de la librería (`id`, `type`, `position`, `source`, `target`, `sourceHandle`, `targetHandle`…) y lo que va en `data` en snake_case: `message_key`, `ends_flow`, `expects_user_input`, `input_key`, `content_preview` (automessage); `action_id`, `title`, `label` (button); `condition_type` (condition). Al guardar se aceptan las claves antiguas en camelCase (`messageKey`, `actionId`, `conditionType`…) y se convierten.
+
+## API
+
+Prefijo: `/api/v1/message`. Salud: `GET /health` (fuera del prefijo). Por `proxy-meta` se entra con `/v1/mensajes/...` (p. ej. `/v1/mensajes/conversations` → `/api/v1/message/conversations`).
+
+### Convenciones
+
+**Cabeceras**
+
+| Cabecera | Cuándo | Valor |
+| --- | --- | --- |
+| `X-User-Id` | toda escritura de catálogos, envíos, redirección, procesos y campañas | id del usuario de ms-user. La pone `proxy-meta` |
+| `Content-Type` | `application/json`; `multipart/form-data` en `POST /conversations/{id}/media` | |
+
+**Respuesta.** Todo sale en `{ "success": true, "data": ... }`. Un error sale en `{ "success": false, "error": { "code": "...", "message": "..." } }`:
+
+| Estado | `code` | Cuándo |
+| --- | --- | --- |
+| `400` | `BAD_REQUEST` | falta `X-User-Id`, campo obligatorio, id inválido, columna de filtro no permitida |
+| `404` | `NOT_FOUND` | registro que no existe (o dado de baja) |
+| `409` | `CONFLICT` | key o nombre repetido, registro en uso, transición de campaña no permitida |
+| `410` | `MEDIA_EXPIRED` | Meta ya borró el archivo |
+| `502` | `BAD_GATEWAY` | ms-service, ms-user, ms-ticket, ms-work o Meta no responden |
+| `503` | `META_NOT_CONFIGURED`, `META_AUTH_ERROR` | faltan credenciales de Meta o el token no sirve |
+
+Los 4xx de ms-ticket y ms-work se devuelven con su estado y mensaje. La verificación del webhook y la descarga de multimedia salen sin sobre.
+
+**Paginación (query).** `skip` (≥ 0, por defecto `0`), `limit` (1–1000, por defecto `100`; conversaciones y mensajes 1–200, por defecto `20`), `sort_by`, `sort_order` (`asc` | `desc`). La página responde `{ items, total, skip, limit, has_more }`.
+
+**Búsqueda (body de `POST …/search`).** El mismo formato de ms-ticket, ms-service y ms-user: `{ "filters": [{ "column", "operator", "value", "logic", "filters" }] }`. Operadores: `equals`, `notEquals`, `contains`, `notContains`, `like`, `startsWith`, `endsWith`, `greaterThan`, `greaterThanOrEqual`, `lessThan`, `lessThanOrEqual`, `in`, `notIn`, `day`, `month`, `year`. Una fecha `2026-11-10` en `equals` compara el día completo (Bogotá). Columna fuera de la lista → `400 Columna no permitida`.
+
+**Usuarios.** Los catálogos traen `create_user` y `update_user` (`{ id, username, first_name, first_last_name, full_name, color }`) desde ms-user; `null` si no responde.
+
+### Objetos de respuesta
+
+**Conversación (resumen)** — listados y socket
+
+```json
+{
+  "id": "6730e1c2a4b5c6d7e8f90123",
+  "phone": "573001112233",
+  "name": "Ana Pérez",
+  "service_id": 50,
+  "service_ids": [50],
+  "area_id": "6730e0aaa4b5c6d7e8f90001",
+  "pinned": false,
+  "bot_state": null,
+  "unread_count": 2,
+  "last_message": { "...": "Mensaje" },
+  "last_message_at": "2026-11-13T15:10:00.000Z",
+  "create_at": "2026-11-10T13:00:00.000Z",
+  "update_at": "2026-11-13T15:10:00.000Z"
+}
+```
+
+**Conversación (detalle)** — `GET /conversations/{id}`: el resumen más
+
+```json
+{
+  "area": { "id": "6730e0aaa4b5c6d7e8f90001", "name": "General", "key": "general" },
+  "service": {
+    "id": 50, "code": "1C0050", "account_number": 50, "address": "Calle 1 # 2-3", "complement": "Casa",
+    "mac": "AA:BB:CC:DD:EE:FF", "installation_at": "2024-01-10",
+    "status_id": 1, "status": { "id": 1, "description": "Activo" },
+    "type_id": 1, "type": { "id": 1, "description": "Internet" },
+    "plan": { "id": 4, "megas": 300, "type": "Hogar" },
+    "client_id": 15, "client": { "id": 15, "identification": "1001", "full_name": "Ana Pérez" },
+    "board": { "id": 3, "port": 1, "ip": "10.0.0.1", "neighborhood": { "id": 2, "description": "Centro", "prefijo": "C" } },
+    "phones": [{ "id": 1, "number": "3001112233" }]
+  },
+  "services": [{ "...": "todos los servicios de service_ids" }],
+  "total_messages": 34,
+  "redirections": [{ "...": "Mensaje type redirection" }],
+  "last_client_message": { "...": "Mensaje" }
+}
+```
+
+`service` es `null` si la conversación no tiene servicio o ms-service no responde.
+
+**Mensaje**
+
+```json
+{
+  "message_id": "wamid.HBgMNTczMDAxMTEyMjMzFQIAEhgg",
+  "content": "Buenas, no tengo internet",
+  "type": "text",
+  "is_read": false,
+  "status": null,
+  "timestamp": 1794603000000,
+  "sender": { "id": "573001112233", "name": "Anita", "is_client": true }
+}
+```
+
+`sender.id`: el teléfono (cliente), el id de ms-user (asesor), `"bot"` o `"campaign"`. Multimedia: `document_url` (id en Meta, se descarga con `GET /conversations/{id}/media/{document_url}`), `file_name`, `mime_type`. Redirección: `"type": "redirection"`, `content` y `redirection: { "area": { id, name, key } }`.
+
+**Página de mensajes**: `{ items, total, skip, limit, has_more, typing_users: [{ "id": 7, "name": "Laura Gómez" }] }`. `items` va en orden cronológico; `skip` cuenta desde el mensaje más reciente.
+
+---
+
+### Conversaciones — `ConversationsController`
+
+Ruta base: `/api/v1/message/conversations`.
+
+| Método | Ruta | Resumen |
+| --- | --- | --- |
+| `GET` | `/` | listar por área |
+| `GET` | `/status` | conversaciones no leídas y leídas |
+| `GET` | `/{id}` | detalle con el servicio |
+| `PUT` | `/{id}` | cambiar nombre, fijar, asignar servicio |
+| `POST` | `/{id}/service/refresh` | volver a buscar el servicio por teléfono |
+| `POST` | `/{id}/redirection` | redirigir a otra área |
+| `GET` | `/{id}/messages` | mensajes paginados y quién está escribiendo |
+| `GET` | `/{id}/messages/search` | buscar en los mensajes |
+| `POST` | `/{id}/messages` | enviar |
+| `PUT` | `/{id}/messages/read` | marcar todo como leído |
+| `PUT` | `/{id}/messages/{message_id}` | marcar un mensaje como leído o no leído |
+| `POST` | `/{id}/media` | subir un archivo a Meta (**multipart**) |
+| `GET` | `/{id}/media/{media_id}` | descargar un archivo de Meta |
+| `GET` / `POST` | `/{id}/tickets`, `/{id}/tickets/search` | tickets del servicio (ms-ticket) |
+| `POST` | `/{id}/tickets` | crear ticket |
+| `GET` / `POST` | `/{id}/works`, `/{id}/works/search` | tareas del servicio (ms-work) |
+| `POST` | `/{id}/works` | crear tarea |
+
+#### `GET /` — listar
+
+| Dónde | Campo | Tipo | Regla |
+| --- | --- | --- | --- |
+| query | `area_id` | id | opcional |
+| query | `read` | `unread` \| `read` | `unread`: con mensajes del cliente sin leer. Acepta `1` / `2` |
+| query | `search` | texto | nombre, teléfono, id de servicio o id de conversación |
+| query | `skip`, `limit` | | `limit` por defecto `20` |
+
+Orden: fijadas primero y luego por el último mensaje. Respuesta: página de [conversaciones](#objetos-de-respuesta) más `matched_messages` (con `search`: hasta 50 mensajes que contienen el texto, `{ conversation_id, phone, name, area_id, pinned, message }`).
+
+#### `GET /status`
+
+Query `area_id`, `search`. Respuesta: `[{ "key": "unread", "label": "No leídos", "total": 3 }, { "key": "read", "label": "Leídos", "total": 40 }]`.
+
+#### `PUT /{id}`
+
+| Dónde | Campo | Tipo | Regla |
+| --- | --- | --- | --- |
+| body | `name` | texto ≤ 150 | |
+| body | `pinned` | booleano | |
+| body | `service_id` | id \| `null` | debe existir en ms-service; si no llega `name`, toma el nombre de su cliente |
+
+Respuesta: detalle. Emite `conversation:updated`.
+
+#### `POST /{id}/redirection`
+
+`X-User-Id` obligatorio.
+
+| Dónde | Campo | Tipo | Regla |
+| --- | --- | --- | --- |
+| body | `area_id` | id | **obligatorio**, área destino |
+| body | `content` | texto ≤ 1000 | **obligatorio**, motivo |
+
+Respuesta: `{ conversation, message }`. Emite `conversation:redirected`.
+
+#### `GET /{id}/messages`
+
+Query `skip`, `limit` (por defecto `20`), `include_redirections` (`false`). Respuesta: [página de mensajes](#objetos-de-respuesta) con `typing_users`.
+
+#### `GET /{id}/messages/search`
+
+Query `query` (**obligatorio**), `skip`, `limit`. Respuesta: página de mensajes (más recientes primero).
+
+#### `POST /{id}/messages` — enviar
+
+`X-User-Id` obligatorio. Fuera de la ventana de 24 h de WhatsApp solo se puede enviar una plantilla; Meta responde el error y sale en `400 META_ERROR`.
+
+| Dónde | Campo | Tipo | Regla |
+| --- | --- | --- | --- |
+| body | `type` | `text` \| `image` \| `document` \| `video` \| `audio` \| `sticker` \| `location` \| `template` | por defecto `text` |
+| body | `content` | texto ≤ 4096 | texto, o pie de foto/video/documento. **Obligatorio** en `text` |
+| body | `media_id` | texto | **obligatorio** en multimedia: el de `POST /{id}/media` |
+| body | `file_name` | texto | nombre del documento |
+| body | `location` | `{ latitude, longitude, name?, address? }` | en `location` |
+| body | `template_id` + `parameters` | id + lista de texto | plantilla aprobada de campañas y sus `{{n}}` del cuerpo |
+| body | `template` | `{ name, language, components? }` | plantilla armada a mano |
+| body | `reply_to` | wamid | responder citando |
+
+```http
+POST /api/v1/message/conversations/6730e1c2a4b5c6d7e8f90123/messages
+X-User-Id: 7
+Content-Type: application/json
+
+{ "type": "text", "content": "Hola Ana, ya revisamos tu servicio" }
+```
+
+Respuesta: `201` con `{ conversation, message }`. Emite `message:created` con `origin: "agent"`.
+
+#### `POST /{id}/media` — subir archivo (multipart)
+
+Campo `file` (máx. 100 MB; Meta limita imágenes a 5 MB y video/audio a 16 MB). Respuesta: `{ "media_id": "1234567890", "mime_type": "image/jpeg", "file_name": "foto.jpg", "size": 120394 }`.
+
+#### `GET /{id}/media/{media_id}` — descargar
+
+Query `download=true` para `attachment` (por defecto `inline`). Responde el archivo con su `Content-Type`. `410 MEDIA_EXPIRED` si Meta ya lo borró.
+
+#### `PUT /{id}/messages/{message_id}` y `PUT /{id}/messages/read`
+
+Body `{ "is_read": true }` (solo el primero). Responde `{ message_id, is_read, unread_count }` / `{ updated, unread_count }`. Con `META_SEND_READ_RECEIPTS=true` avisa a WhatsApp (doble check azul). Emite `message:read`.
+
+#### Tickets y tareas del cliente
+
+Usan el `service_id` de la conversación (`400` si no tiene). Si el teléfono tiene varios servicios, `?service_id=` elige uno de `service_ids`.
+
+- `GET /{id}/tickets` y `GET /{id}/works`: query de paginación de ms-ticket / ms-work. Respuesta: la página del otro servicio más `service_id`.
+- `POST /{id}/tickets/search`, `POST /{id}/works/search`: body `{ filters }` con las columnas de ms-ticket / ms-work.
+- `POST /{id}/tickets`: body igual al de `POST /api/v1/ticket/service/{serviceId}` (`observation`, `reserved_at`, `type_id`, `origin_id`, …). Si no llega `origin_id` y está `TICKET_ORIGIN_ID`, se usa ese (WhatsApp).
+- `POST /{id}/works`: body igual al de `POST /api/v1/work/service/{serviceId}`.
+
+Catálogos para esos formularios: `GET /api/v1/message/processes/{ticket|work}/{types|statuses|origins}/select`.
+
+---
+
+### Webhook — `WebhookController`
+
+Ruta base: `/api/v1/message/webhook` (por `proxy-meta`: `/v1/mensajes/webhook`, `/webhook` o `/v1/webhook`, sin token).
+
+| Método | Resumen |
+| --- | --- |
+| `GET` | verificación de Meta: con `hub.mode=subscribe` y `hub.verify_token = META_VERIFY_TOKEN` responde `hub.challenge` en texto plano; si no, `403` |
+| `POST` | eventos de WhatsApp: `messages` (crea la conversación o agrega el mensaje; repetidos se ignoran por `message_id`) y `statuses` (estado de entrega). Con `META_APP_SECRET` valida `X-Hub-Signature-256` (`401` si no coincide). Responde `{ messages, statuses, failed }`; `500` solo si no se pudo guardar nada (Meta reintenta) |
+
+---
+
+### Áreas — `AreasController`
+
+Ruta base: `/api/v1/message/areas`.
+
+| Método | Ruta | Campos | Respuesta |
+| --- | --- | --- | --- |
+| `GET` | `/` | paginación (`name` `asc`) | página de áreas |
+| `GET` | `/select` | — | `{ items: [{ value, label, key }] }` |
+| `GET` | `/unread` | — | áreas con `unread_chats` (conversaciones con mensajes sin leer) |
+| `POST` | `/search` | paginación + `filters` (`id`, `name`, `key`, auditoría) | página |
+| `GET` | `/{id}` | — | área |
+| `POST` | `/` | `name` (2–100, **obligatorio**), `key` (minúsculas, `_`, `-`; por defecto sale del nombre; única) | `201` área |
+| `PUT` | `/{id}` | `name`, `key` (la del área por defecto no cambia) | área |
+| `DELETE` | `/{id}` | — | `{ message }`. `409` si es el área por defecto o tiene conversaciones |
+
+### Mensajes automáticos — `AutoMessagesController`
+
+Ruta base: `/api/v1/message/auto-messages`.
+
+| Método | Ruta | Campos | Respuesta |
+| --- | --- | --- | --- |
+| `GET` | `/` | paginación (`title` `asc`) | página |
+| `POST` | `/search` | `filters` (`key`, `title`, `icon`, `content`, auditoría) | página |
+| `GET` | `/key/{key}` | — | mensaje |
+| `GET` | `/{id}` | — | mensaje |
+| `POST` | `/` | `key` (**obligatorio**, única), `title` (**obligatorio**), `icon`, `content` (**obligatorio**, ≤ 4096, admite `{{variable}}`) | `201` |
+| `PUT` | `/{id}` | `title`, `icon`, `content` | mensaje |
+| `DELETE` | `/{id}` | — | `409` si un flujo lo usa |
+
+### Estados del mapa de nodos — `MapNodeStatusesController`
+
+Ruta base: `/api/v1/message/map-node-statuses`. `GET /`, `GET /select` (`{ value, label, color }`), `POST /search`, `GET /{id}`, `POST /` (`description` **obligatorio**, único; `color` hexadecimal o nombre), `PUT /{id}`, `DELETE /{id}`.
+
+### Flujos — `FlowsController`
+
+Ruta base: `/api/v1/message/flows`.
+
+| Método | Ruta | Resumen |
+| --- | --- | --- |
+| `GET` | `/` | listar (paginación, `name` `asc`) |
+| `POST` | `/search` | buscar (`key`, `name`, `active`, `entry_message_key`, `regex_key`, auditoría) |
+| `GET` | `/key/{key}` | flujo |
+| `GET` | `/key/{key}/graph` | grafo listo para `<ReactFlow />`, con título, ícono, vista previa y botones de cada mensaje |
+| `POST` | `/` | crear |
+| `PUT` | `/key/{key}` | reemplazar (mismo body sin `key`) |
+| `PUT` | `/{id}/active` | `{ "active": true }` |
+| `DELETE` | `/{id}` | baja lógica |
+
+Body: `key` (**obligatorio** al crear, único), `name`, `description`, `active` (por defecto `true`), `entry_message_key` (**obligatorio**, debe ser un nodo automessage), `regex_key` (**obligatorio**, expresión regular válida), `graph` (`{ nodes, edges, viewport }`; también `nodes`/`edges`/`viewport` sueltos), `sync_actions` (por defecto `true`: copia los botones a `auto_messages.actions`). Validación: cada automessage necesita `message_key` existente, cada botón `action_id` y título, cada condición `condition_type` y sus salidas `sourceHandle` (`si` / `no`). Las relaciones huérfanas o repetidas se quitan y salen en `removed_edges`. Respuesta: `{ flow, synced_message_keys, graph_warnings, removed_edges }`; si no es válido, `400` con `details.errors`.
+
+### Estado del cliente en el flujo — `FlowUserStatesController`
+
+Ruta base: `/api/v1/message/flow-user-states`. `GET /{user_id}`, `PUT /{user_id}` (`flow_key`, `current_message_key` **obligatorio**, `variables`, `status`, `conversation_id`), `DELETE /{user_id}`. `user_id` es el `wa_id`.
+
+---
+
+### Campañas
+
+#### Plantillas — `/api/v1/message/campaigns/templates`
+
+| Método | Ruta | Resumen |
+| --- | --- | --- |
+| `GET` | `/`, `POST /search` | listar / buscar (`name`, `language`, `category`, `status`, `header_type`, `body_text`, `meta_template_id`) |
+| `GET` | `/select` | solo aprobadas: `{ value, label, language, parameters }` |
+| `POST` | `/sync` | trae de Meta todas las plantillas de `META_WABA_ID` → `{ created, updated, total }` |
+| `GET` | `/{id}` | plantilla con sus `variables` |
+| `POST` | `/` | crear local (`status: "LOCAL"`) |
+| `POST` | `/{id}/submit` | enviar a revisión de Meta (`PENDING`). Las de encabezado multimedia se crean en Meta y se sincronizan |
+| `PUT` | `/{id}` | aprobada o pendiente: solo `variable_ids` |
+| `DELETE` | `/{id}` | `409` si una campaña en curso la usa |
+
+Body: `name` (`^[a-z0-9_]+$`, **obligatorio**), `language` (`es`), `category` (`MARKETING`, `UTILITY`, `AUTHENTICATION`, **obligatorio**), `header_type` (`NONE`, `TEXT`, `IMAGE`, `VIDEO`, `DOCUMENT`), `header_text`, `body_text` (**obligatorio**, con `{{1}}`, `{{2}}`…), `footer_text`, `buttons` (`[{ type: QUICK_REPLY | URL | PHONE_NUMBER, text, url?, phone_number? }]`), `variable_ids`.
+
+#### Variables — `/api/v1/message/campaigns/variables`
+
+`GET /`, `GET /select`, `POST /search`, `GET /{id}`, `POST /`, `PUT /{id}`, `DELETE /{id}` (`409` si una plantilla la usa). Body: `component` (`header`, `body`, `button`), `name` (único), `position`, `origin_type` (`static`, `service`, `client`, `recipient`), `origin_field` (obligatorio salvo `static`), `default_value` (obligatorio en `static`), `description`.
+
+#### Categorías (audiencias) — `/api/v1/message/campaigns/categories`
+
+`GET /`, `GET /select`, `POST /search`, `GET /{id}`, `GET /{id}/audience?limit=50` (destinatarios que saldrían hoy y el total), `POST /`, `PUT /{id}`, `DELETE /{id}`. Body: `name` (único), `description`, `service_ids` (se usan los teléfonos de esos servicios), `phones` (carga de números, con o sin indicativo), `filters` (filtros de `POST /api/v1/service/search` de ms-service, p. ej. `[{ "column": "status_id", "value": 1 }]`). Al menos uno de los tres.
+
+#### Campañas — `/api/v1/message/campaigns`
+
+| Método | Ruta | Resumen |
+| --- | --- | --- |
+| `GET` | `/`, `POST /search` | listar / buscar (`name`, `status`, `program_at`, `template_id`, `category_ids`, `init_at`, `end_at`, auditoría) |
+| `GET` | `/{id}` | campaña con `template`, `categories` y `total_pending` |
+| `GET` | `/{id}/stats` | destinatarios por estado |
+| `GET` | `/{id}/recipients`, `POST /{id}/recipients/search` | destinatarios (`phone`, `name`, `service_id`, `status`, `message_id`, `error`, fechas) |
+| `POST` | `/` | crear en `draft` |
+| `PUT` | `/{id}` | `draft`: todo; `scheduled`/`paused`: nombre, descripción, `program_at`, `daily_shipping_rate`, `header_media_url` |
+| `DELETE` | `/{id}` | no se puede si está `running` |
+| `POST` | `/{id}/start` | arma destinatarios y queda `scheduled` o `running`. La plantilla debe estar `APPROVED` |
+| `POST` | `/{id}/pause`, `/{id}/resume`, `/{id}/cancel` | |
+
+Body: `name`, `description`, `template_id`, `category_ids`, `program_at` (ISO), `daily_shipping_rate`, `header_media_url` (obligatorio al iniciar si la plantilla tiene encabezado multimedia). Emite `campaign:updated`.
+
+---
+
+### Socket.IO
+
+El App se conecta por `proxy-meta` (`/socket.io/`, solo WebSocket, token en la query). El proxy manda `X-User-Id` en el handshake. Sin proxy (desarrollo) se puede mandar `user: { id, name }` en los eventos.
+
+**Del App al servidor**
+
+| Evento | Payload | Efecto |
+| --- | --- | --- |
+| `area:join` / `area:leave` | `{ area_id }` | entra o sale de la sala del área (recibe `area:typing`) |
+| `conversation:join` / `conversation:leave` | `{ conversation_id }` | entra o sale de la conversación; recibe `conversation:presence` |
+| `conversation:typing` | `{ conversation_id, area_id?, is_typing }` | avisa que escribe (vence a los 5 s) |
+
+**Del servidor al App**
+
+| Evento | A quién | Payload |
+| --- | --- | --- |
+| `conversation:created` | todos | `{ conversation, message, area_id }` |
+| `message:created` | todos | `{ conversation, message, area_id, origin: client \| agent \| bot \| campaign }` |
+| `message:read` | todos | `{ conversation_id, area_id, message_id, is_read, unread_count, all? }` |
+| `message:status` | todos | `{ conversation_id, area_id, message_id, status, error }` |
+| `conversation:redirected` | todos | `{ conversation_id, from_area_id, area, conversation, message }` |
+| `conversation:updated` | todos | `{ conversation, area_id }` |
+| `conversation:typing` | sala de la conversación | `{ conversation_id, area_id, user, is_typing, typing_users }` |
+| `area:typing` | sala del área | igual que `conversation:typing` |
+| `conversation:presence` | sala de la conversación | `{ conversation_id, action: joined \| left \| snapshot, user?, participants, typing_users? }` |
+| `campaign:updated` | todos | `{ campaign }` |
+
+La presencia y "escribiendo" viven en memoria: con varias réplicas de ms-message hay que pasar a Redis (adapter de Socket.IO) y dejar el worker de campañas en una sola (`CAMPAIGN_WORKER_ENABLED=false` en las demás).
+
+## Del monolito a este servicio
+
+| Monolito | ms-message (`/api/v1/message`) |
+| --- | --- |
+| `POST /webhook`, `GET /webhook` | `POST`/`GET /webhook` |
+| `GET /chat?area=&filter[read]=&filter[search]=&page=` | `GET /conversations?area_id=&read=&search=&skip=` |
+| `GET /chat/status` | `GET /conversations/status` |
+| `GET /chat/areas` | `GET /areas/unread` (o `/areas/select`) |
+| `GET /chat/:id` | `GET /conversations/{id}` (con `service`) |
+| `GET /chat/:id/message/more` | `GET /conversations/{id}/messages` (con `typing_users`) |
+| `GET /chat/:id/message/search` | `GET /conversations/{id}/messages/search` |
+| `POST /chat/:id/message` (payload de Meta) | `POST /conversations/{id}/messages` (`type`, `content`, `media_id`…) |
+| `POST /chat/:id/message/others` | `POST /conversations/{id}/media` |
+| `GET /chat/:id/image/:mediaId/preview` | `GET /conversations/{id}/media/{media_id}` |
+| `PUT /chat/:id/message/:id_message` | `PUT /conversations/{id}/messages/{message_id}` |
+| `POST /chat/:id/redirection` (`usuario_destino`, `area`, `razon`) | `POST /conversations/{id}/redirection` (`area_id`, `content`) |
+| `PUT /chat/:id` (`nombreCliente`, `pinned`) | `PUT /conversations/{id}` (`name`, `pinned`, `service_id`) |
+| `/automessage/*` | `/auto-messages/*` |
+| flujos (`FlowMessage`, sin rutas en el monolito) | `/flows/*`, `/flow-user-states/*` |
+| `/campaign/*` (`Camping`, `Template`, `Category`, `Variable`) | `/campaigns/*`, `/campaigns/templates/*`, `/campaigns/categories/*`, `/campaigns/variables/*` |
+
+Campos: `idCliente` → `phone`, `nombreCliente` → `name`, `area` → `area_id`, `mensajes` → `messages`, `messageId` → `message_id`, `isRead` → `is_read`, `timestand` → `timestamp` (ahora en milisegundos UTC), `sender.isClient` → `sender.is_client`, `documentUrl` → `document_url`, `fileName` → `file_name`, `botKey` → `bot_key`, `actionId` → `action_id`, `redireccion` → `redirection`, tipo `redireccionamiento` → `redirection`, `entryMessageKey` → `entry_message_key`, `regexKey` → `regex_key`, `flowKey` → `flow_key`, `conversationId` → `conversation_id`, `total_send` → `total_sent`, `dafault_value` → `default_value`.
+
+Eventos: `nuevaConversacion` → `conversation:created`, `nuevoMensaje` → `message:created`, `mensajeLeido` → `message:read`, `redireccionamiento` → `conversation:redirected`.
+
+## Migrar las conversaciones del monolito
+
+`scripts/normalize-conversations.mjs` lee el export de la colección `conversation` de backend_pipelines y genera un JSON con el formato de ms-message (`ConversationDoc` en `src/database/documents.ts`). No hay que decirle qué campos normalizar: convierte cada conversación completa, con todos sus mensajes.
+
+### 1. Exportar desde la base vieja
+
+```bash
+mongoexport --uri "mongodb://usuario:clave@host:27017/base_vieja" --collection conversation --out conversation.json
+mongoexport --uri "mongodb://usuario:clave@host:27017/base_vieja" --collection areas --out areas.json
+```
+
+También sirve el JSON exportado desde Compass. El script acepta un documento por línea o un arreglo.
+
+### 2. Normalizar
+
+Desde la carpeta `ms-message`:
+
+```bash
+node scripts/normalize-conversations.mjs <archivo_entrada> [archivo_salida] [--areas <archivo_areas>] [--pretty] [--jsonl]
+```
+
+Ejemplo:
+
+```bash
+node scripts/normalize-conversations.mjs \
+  ../exports/conversation.json \
+  ../exports/conversation.normalized.json \
+  --areas ../exports/areas.json
+```
+
+| Parámetro | Qué es | ¿Obligatorio? |
+|---|---|---|
+| 1.º argumento | Archivo que **lee**: las conversaciones viejas | Sí |
+| 2.º argumento | Archivo que **genera**. Si se omite, crea `<entrada>.normalized.json` junto al de entrada | No |
+| `--areas <archivo>` | Áreas viejas, para traducir sus ids a los ids fijos de ms-message (`665f…0001` = `general`, etc.) | Recomendado |
+| `--pretty` | JSON indentado, para revisarlo a ojo | No |
+| `--jsonl` | Un documento por línea en vez de un arreglo | No |
+
+Sin `--areas` solo se resuelven las áreas guardadas como objeto con `key`. Las demás quedan en `general` y cada una deja una advertencia.
+
+Al terminar, el script imprime un resumen: conversaciones leídas y escritas, fusionadas por teléfono, mensajes duplicados y campos descartados. Si hubo casos raros, los anota en `<salida>.warnings.log`.
+
+### 3. Importar en la base de ms-message
+
+```bash
+mongoimport --uri "mongodb://usuario:clave@host:27017/base_nueva" --collection conversation --jsonArray --file ../exports/conversation.normalized.json
+```
+
+Si la salida se generó con `--jsonl`, quita `--jsonArray`.
+
+### Qué hace la normalización
+
+- **Campos:** los renombra con la misma equivalencia de la sección anterior (`idCliente` → `phone`, `mensajes` → `messages`, etc.). `phone` queda solo con dígitos y las fechas pasan a `Date`.
+- **Timestamps:** `timestand` venía en segundos; `timestamp` queda en milisegundos.
+- **Tipos de mensaje:** `redireccionamiento` pasa a `redirection`, e `interactive` y los tipos desconocidos pasan a `text`.
+- **Remitentes:** el id del agente queda como número. El cliente queda identificado por su `wa_id`. Los mensajes del bot sin remitente quedan con id `bot`.
+- **Redirecciones:** el motivo (`reason`) pasa a `content` y el área destino a `redirection.area`. Los campos `from`/`to` se descartan, porque el agente ya queda en `sender`.
+- **Campos calculados:** recalcula `unread_count`, `last_message`, `last_message_at` y `update_at`. Ordena los mensajes por fecha y quita los repetidos por `message_id`.
+- **Teléfonos repetidos:** ms-message tiene índice único por `phone`, así que las conversaciones con el mismo número se fusionan. Queda el `_id` de la más antigua; el área, el nombre y el estado del bot salen de la que tuvo actividad más reciente.
+- **Datos del código viejo:** aplana el `mensajes: [[msg]]` que dejaba `create()`. A los mensajes sin `messageId` les asigna `legacy-<conversación>-<n>`.
+- **Lo que no se migra:**
+  - `service_id` queda en `null` y `service_ids` vacío. ms-message los busca en ms-service la primera vez que se abre la conversación.
+  - `usuario` se descarta y queda contado en el resumen.
+
+El script usa `bson`, que llega como dependencia de `mongodb`.

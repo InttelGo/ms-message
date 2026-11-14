@@ -1,0 +1,108 @@
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+/** Carga `.env` si existe. Las variables ya definidas en el entorno ganan. */
+export function loadDotEnv(file = resolve(process.cwd(), '.env')): void {
+  if (existsSync(file)) {
+    process.loadEnvFile(file);
+  }
+}
+
+const text = (name: string, fallback = ''): string => {
+  const value = process.env[name];
+  return value === undefined || value.trim() === '' ? fallback : value.trim();
+};
+
+const int = (name: string, fallback: number): number => {
+  const parsed = Number.parseInt(text(name), 10);
+  return Number.isFinite(parsed) ? parsed : fallback;
+};
+
+const bool = (name: string, fallback: boolean): boolean => {
+  const value = text(name).toLowerCase();
+  if (!value) return fallback;
+  return ['1', 'true', 'yes', 'si'].includes(value);
+};
+
+const url = (name: string, fallback: string): string => text(name, fallback).replace(/\/+$/, '');
+
+export interface AppConfig {
+  app_env: string;
+  port: number;
+  timezone: string;
+  seed: boolean;
+  cors_origins: string[];
+  mongo: { url: string; database: string };
+  services: { service_url: string; user_url: string; ticket_url: string; work_url: string; timeout_ms: number };
+  meta: {
+    graph_url: string;
+    token: string;
+    number_id: string;
+    waba_id: string;
+    verify_token: string;
+    app_secret: string;
+    send_read_receipts: boolean;
+  };
+  chat: {
+    default_area_key: string;
+    country_code: string;
+    schedule_file: string;
+    combopay_directory: string;
+    combopay_base_url: string;
+    combopay_organization: string;
+    bot_enabled: boolean;
+    ticket_origin_id: number | null;
+  };
+  campaigns: { tick_ms: number; batch_size: number; worker_enabled: boolean };
+}
+
+export function readConfig(): AppConfig {
+  const ticketOrigin = int('TICKET_ORIGIN_ID', 0);
+  return {
+    app_env: text('APP_ENV', 'development'),
+    port: int('PORT', 8041),
+    timezone: text('TIMEZONE', 'America/Bogota'),
+    seed: bool('APP_SEED', true),
+    cors_origins: text('CORS_ORIGINS', 'http://localhost:5173')
+      .split(',')
+      .map((origin) => origin.trim())
+      .filter(Boolean),
+    mongo: {
+      url: text('MONGO_URL', 'mongodb://localhost:27017'),
+      database: text('MONGO_DATABASE', 'ms-message'),
+    },
+    services: {
+      service_url: url('MS_SERVICE_URL', 'http://localhost:8007'),
+      user_url: url('MS_USER_URL', 'http://localhost:8005'),
+      ticket_url: url('MS_TICKET_URL', 'http://localhost:8031'),
+      work_url: url('MS_WORK_URL', 'http://localhost:8032'),
+      timeout_ms: int('SERVICES_TIMEOUT_MS', 10000),
+    },
+    meta: {
+      graph_url: url('META_GRAPH_URL', 'https://graph.facebook.com/v21.0'),
+      token: text('META_TOKEN'),
+      number_id: text('META_NUMBER_ID'),
+      waba_id: text('META_WABA_ID'),
+      verify_token: text('META_VERIFY_TOKEN'),
+      app_secret: text('META_APP_SECRET'),
+      send_read_receipts: bool('META_SEND_READ_RECEIPTS', true),
+    },
+    chat: {
+      default_area_key: text('DEFAULT_AREA_KEY', 'general'),
+      country_code: text('PHONE_COUNTRY_CODE', '57'),
+      schedule_file: text('CHAT_SCHEDULE_FILE', 'config/chat-schedule.json'),
+      combopay_directory: text('COMBOPAY_DIRECTORY', 'data/combopay'),
+      combopay_base_url: url('COMBOPAY_BASE_URL', ''),
+      combopay_organization: text('COMBOPAY_ORGANIZATION').replace(/^\/+|\/+$/g, ''),
+      bot_enabled: bool('BOT_ENABLED', true),
+      ticket_origin_id: ticketOrigin > 0 ? ticketOrigin : null,
+    },
+    campaigns: {
+      tick_ms: int('CAMPAIGN_TICK_MS', 60000),
+      batch_size: int('CAMPAIGN_BATCH_SIZE', 50),
+      worker_enabled: bool('CAMPAIGN_WORKER_ENABLED', true),
+    },
+  };
+}
+
+export const APP_CONFIG = Symbol('APP_CONFIG');

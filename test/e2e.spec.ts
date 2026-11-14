@@ -1,0 +1,451 @@
+/**
+ * Prueba de punta a punta contra un MongoDB real (MONGO_TEST_URL, por defecto mongodb://localhost:27099)
+ * con ms-service, ms-user, ms-ticket, ms-work y la Graph API de Meta simulados en un servidor local.
+ */
+import { createServer, IncomingMessage, Server, ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { MongoClient } from 'mongodb';
+import request from 'supertest';
+import { io as connect, Socket } from 'socket.io-client';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+
+jest.setTimeout(60000);
+
+const MONGO_URL = process.env.MONGO_TEST_URL ?? 'mongodb://localhost:27099';
+const DATABASE = `ms-message-e2e-${Date.now()}`;
+const WA_ID = '573001112233';
+
+interface Call {
+  method: string;
+  path: string;
+  headers: IncomingMessage['headers'];
+  body: any;
+}
+
+const calls: Call[] = [];
+let wamid = 0;
+
+const SERVICE = {
+  id: 50,
+  account_number: 50,
+  address: 'Calle 1 # 2-3',
+  complement: 'Casa',
+  mac: 'AA:BB:CC:DD:EE:FF',
+  installation_at: '2024-01-10',
+  status_id: 1,
+  status: { id: 1, description: 'Activo' },
+  type_id: 1,
+  type: { id: 1, description: 'Internet' },
+  client_id: 15,
+  client: { id: 15, identification: '1001', full_name: 'Ana Pérez' },
+  board: { id: 3, port: 1, ip: '10.0.0.1', neighborhood: { id: 2, description: 'Centro', prefijo: 'C', zone: 1 } },
+  phones: [{ id: 1, number: '3001112233' }],
+};
+
+function stub(req: IncomingMessage, res: ServerResponse, raw: string): void {
+  const url = new URL(req.url ?? '/', 'http://stub');
+  const body = raw ? (() => { try { return JSON.parse(raw); } catch { return raw; } })() : null;
+  calls.push({ method: req.method ?? 'GET', path: url.pathname, headers: req.headers, body });
+  const json = (status: number, payload: unknown) => {
+    res.writeHead(status, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(payload));
+  };
+  if (url.pathname === '/api/v1/service/search') {
+    const filter = body?.filters?.[0];
+    const values: unknown[] = Array.isArray(filter?.value) ? filter.value : [filter?.value];
+    const match =
+      (filter?.column === 'number' && values.includes('3001112233')) ||
+      (filter?.column === 'id' && values.map(Number).includes(50));
+    return json(200, { success: true, data: { services: match ? [SERVICE] : [], total: match ? 1 : 0, hasMore: false } });
+  }
+  if (url.pathname === '/api/v1/user/search') {
+    return json(200, { success: true, data: { users: [{ id: 7, username: 'asesor', firstName: 'Laura', firstLastName: 'Gómez', color: '#1565C0' }] } });
+  }
+  if (url.pathname === '/api/v1/ticket/service/50' && req.method === 'GET') {
+    return json(200, { success: true, data: { items: [{ id: 12, observation: 'Lento' }], total: 1, skip: 0, limit: 100, hasMore: false } });
+  }
+  if (url.pathname === '/api/v1/ticket/service/50' && req.method === 'POST') {
+    return json(201, { success: true, data: { id: 13, ...body } });
+  }
+  if (url.pathname === '/api/v1/work/service/50' && req.method === 'POST') {
+    return json(400, { success: false, error: { code: 'BAD_REQUEST', message: 'reserved_at es obligatorio' } });
+  }
+  if (url.pathname === '/graph/123/messages') {
+    if (body?.status === 'read') return json(200, { success: true });
+    return json(200, { messaging_product: 'whatsapp', messages: [{ id: `wamid.out.${++wamid}` }] });
+  }
+  if (url.pathname === '/graph/waba/message_templates' && req.method === 'GET') {
+    return json(200, {
+      data: [
+        {
+          id: '999',
+          name: 'promo_internet',
+          language: 'es',
+          category: 'MARKETING',
+          status: 'APPROVED',
+          components: [{ type: 'BODY', text: 'Hola {{1}}, tu cuenta {{2}} tiene una promoción.' }],
+        },
+      ],
+    });
+  }
+  json(404, { error: { message: `stub: ${req.method} ${url.pathname}` } });
+}
+
+describe('ms-message (e2e)', () => {
+  let stubServer: Server;
+  let app: NestExpressApplication;
+  let http: string;
+  let mongo: MongoClient;
+  let conversationId = '';
+  let generalAreaId = '';
+
+  const webhook = (value: Record<string, unknown>) =>
+    request(app.getHttpServer())
+      .post('/api/v1/message/webhook')
+      .send({ object: 'whatsapp_business_account', entry: [{ id: 'waba', changes: [{ field: 'messages', value: { messaging_product: 'whatsapp', ...value } }] }] });
+
+  const inbound = (id: string, text: string, extra: Record<string, unknown> = {}) =>
+    webhook({
+      contacts: [{ wa_id: WA_ID, profile: { name: 'Anita' } }],
+      messages: [{ from: WA_ID, id, timestamp: String(Math.floor(Date.now() / 1000)), type: 'text', text: { body: text }, ...extra }],
+    });
+
+  beforeAll(async () => {
+    stubServer = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => (raw += chunk));
+      req.on('end', () => stub(req, res, raw));
+    });
+    await new Promise<void>((resolve) => stubServer.listen(0, '127.0.0.1', resolve));
+    const stubUrl = `http://127.0.0.1:${(stubServer.address() as AddressInfo).port}`;
+
+    Object.assign(process.env, {
+      APP_ENV: 'test',
+      APP_SEED: 'true',
+      MONGO_URL,
+      MONGO_DATABASE: DATABASE,
+      MS_SERVICE_URL: stubUrl,
+      MS_USER_URL: stubUrl,
+      MS_TICKET_URL: stubUrl,
+      MS_WORK_URL: stubUrl,
+      META_GRAPH_URL: `${stubUrl}/graph`,
+      META_TOKEN: 'test-token',
+      META_NUMBER_ID: '123',
+      META_WABA_ID: 'waba',
+      META_VERIFY_TOKEN: 'verify-me',
+      META_APP_SECRET: '',
+      META_SEND_READ_RECEIPTS: 'false',
+      BOT_ENABLED: 'true',
+      CHAT_SCHEDULE_FILE: 'config/does-not-exist.json',
+      CAMPAIGN_WORKER_ENABLED: 'false',
+      TICKET_ORIGIN_ID: '3',
+    });
+    const { createApp } = await import('../src/app.factory');
+    app = await createApp();
+    await app.listen(0, '127.0.0.1');
+    http = `http://127.0.0.1:${(app.getHttpServer().address() as AddressInfo).port}`;
+    mongo = await new MongoClient(MONGO_URL).connect();
+  });
+
+  afterAll(async () => {
+    await mongo?.db(DATABASE).dropDatabase();
+    await mongo?.close();
+    await app?.close();
+    await new Promise((resolve) => stubServer?.close(resolve));
+  });
+
+  it('verifica el webhook con hub.challenge', async () => {
+    await request(app.getHttpServer())
+      .get('/api/v1/message/webhook')
+      .query({ 'hub.mode': 'subscribe', 'hub.verify_token': 'verify-me', 'hub.challenge': '42' })
+      .expect(200)
+      .expect('42');
+    const denied = await request(app.getHttpServer()).get('/api/v1/message/webhook').query({ 'hub.mode': 'subscribe', 'hub.verify_token': 'x', 'hub.challenge': '42' });
+    expect(denied.status).toBe(403);
+    expect(denied.body).toMatchObject({ success: false, error: { code: 'FORBIDDEN' } });
+  });
+
+  it('siembra las áreas y valida los datos', async () => {
+    const select = await request(app.getHttpServer()).get('/api/v1/message/areas/select').expect(200);
+    const general = select.body.data.items.find((item: any) => item.key === 'general');
+    expect(general).toBeTruthy();
+    generalAreaId = general.value;
+
+    const missingActor = await request(app.getHttpServer()).post('/api/v1/message/areas').send({ name: 'Cobranza' });
+    expect(missingActor.status).toBe(400);
+    expect(missingActor.body.error.message).toContain('X-User-Id');
+
+    const created = await request(app.getHttpServer())
+      .post('/api/v1/message/areas')
+      .set('X-User-Id', '7')
+      .send({ name: 'Cobranza', usuario: { id: 7 }, origen: 'administrativo' })
+      .expect(201);
+    expect(created.body.data).toMatchObject({ name: 'Cobranza', key: 'cobranza', create_by: 7 });
+    expect(created.body.data.create_user).toMatchObject({ id: 7, full_name: 'Laura Gómez' });
+
+    const duplicated = await request(app.getHttpServer()).post('/api/v1/message/areas').set('X-User-Id', '7').send({ name: 'Cobranza' });
+    expect(duplicated.status).toBe(409);
+  });
+
+  it('crea la conversación al llegar el primer mensaje y busca el servicio por teléfono', async () => {
+    const response = await inbound('wamid.in.1', 'Buenas, no tengo internet').expect(200);
+    expect(response.body.data).toMatchObject({ messages: 1, failed: 0 });
+
+    // El mismo webhook repetido no duplica el mensaje.
+    await inbound('wamid.in.1', 'Buenas, no tengo internet').expect(200);
+
+    const list = await request(app.getHttpServer()).get('/api/v1/message/conversations').query({ area_id: generalAreaId }).expect(200);
+    expect(list.body.data.total).toBe(1);
+    const item = list.body.data.items[0];
+    conversationId = item.id;
+    expect(item).toMatchObject({ phone: WA_ID, name: 'Ana Pérez', service_id: 50, service_ids: [50], area_id: generalAreaId, unread_count: 1 });
+    expect(item.messages).toBeUndefined();
+    expect(item.last_message).toMatchObject({ message_id: 'wamid.in.1', is_read: false, sender: { id: WA_ID, is_client: true } });
+
+    const searchPhone = calls.find((call) => call.path === '/api/v1/service/search' && call.body?.filters?.[0]?.column === 'number');
+    expect(searchPhone?.body.filters[0].value).toEqual(expect.arrayContaining([WA_ID, '3001112233']));
+  });
+
+  it('trae los datos del servicio al consultar la conversación por id', async () => {
+    const detail = await request(app.getHttpServer()).get(`/api/v1/message/conversations/${conversationId}`).expect(200);
+    expect(detail.body.data).toMatchObject({
+      id: conversationId,
+      area: { key: 'general' },
+      total_messages: 1,
+      service: { id: 50, code: '1C0050', address: 'Calle 1 # 2-3', client: { full_name: 'Ana Pérez', identification: '1001' } },
+      last_client_message: { message_id: 'wamid.in.1' },
+    });
+    expect(detail.body.data.services).toHaveLength(1);
+  });
+
+  it('muestra quién está escribiendo al consultar los mensajes', async () => {
+    const socket: Socket = connect(http, { transports: ['websocket'], extraHeaders: { 'x-user-id': '7' }, forceNew: true });
+    await new Promise<void>((resolve, reject) => {
+      socket.on('connect', () => resolve());
+      socket.on('connect_error', reject);
+    });
+    socket.emit('conversation:join', { conversation_id: conversationId });
+    socket.emit('conversation:typing', { conversation_id: conversationId, is_typing: true, area_id: generalAreaId });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    const page = await request(app.getHttpServer()).get(`/api/v1/message/conversations/${conversationId}/messages`).query({ limit: 10 }).expect(200);
+    expect(page.body.data.typing_users).toEqual([{ id: 7, name: 'Laura Gómez' }]);
+    expect(page.body.data.items.map((message: any) => message.message_id)).toEqual(['wamid.in.1']);
+
+    socket.emit('conversation:typing', { conversation_id: conversationId, is_typing: false });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const after = await request(app.getHttpServer()).get(`/api/v1/message/conversations/${conversationId}/messages`).expect(200);
+    expect(after.body.data.typing_users).toEqual([]);
+    socket.disconnect();
+  });
+
+  it('envía un mensaje del asesor por Meta y lo emite por socket', async () => {
+    const socket: Socket = connect(http, { transports: ['websocket'], extraHeaders: { 'x-user-id': '7' }, forceNew: true });
+    const event = new Promise<any>((resolve) => socket.on('message:created', resolve));
+    await new Promise<void>((resolve) => socket.on('connect', () => resolve()));
+
+    const sent = await request(app.getHttpServer())
+      .post(`/api/v1/message/conversations/${conversationId}/messages`)
+      .set('X-User-Id', '7')
+      .send({ type: 'text', content: 'Hola Ana, ya revisamos tu servicio. Costo $55.000' })
+      .expect(201);
+    expect(sent.body.data.message).toMatchObject({ type: 'text', status: 'sent', sender: { id: 7, name: 'Laura Gómez', is_client: false } });
+
+    const metaCall = calls.filter((call) => call.path === '/graph/123/messages').pop();
+    expect(metaCall?.body).toMatchObject({ messaging_product: 'whatsapp', to: WA_ID, type: 'text', text: { body: 'Hola Ana, ya revisamos tu servicio. Costo $55.000' } });
+    expect(metaCall?.headers.authorization).toBe('Bearer test-token');
+
+    const payload = await event;
+    expect(payload).toMatchObject({ origin: 'agent', area_id: generalAreaId, conversation: { id: conversationId }, message: { content: 'Hola Ana, ya revisamos tu servicio. Costo $55.000' } });
+    socket.disconnect();
+  });
+
+  it('marca leídos y aplica los estados de entrega del webhook', async () => {
+    const read = await request(app.getHttpServer())
+      .put(`/api/v1/message/conversations/${conversationId}/messages/wamid.in.1`)
+      .send({ is_read: true })
+      .expect(200);
+    expect(read.body.data).toMatchObject({ is_read: true, unread_count: 0 });
+
+    const status = await webhook({ statuses: [{ id: 'wamid.out.1', status: 'read', timestamp: '1', recipient_id: WA_ID }] }).expect(200);
+    expect(status.body.data.statuses).toBe(1);
+    const page = await request(app.getHttpServer()).get(`/api/v1/message/conversations/${conversationId}/messages`).expect(200);
+    expect(page.body.data.items.find((message: any) => message.message_id === 'wamid.out.1')).toMatchObject({ status: 'read', is_read: true });
+
+    const summary = await request(app.getHttpServer()).get('/api/v1/message/conversations/status').query({ area_id: generalAreaId }).expect(200);
+    expect(summary.body.data).toEqual([
+      { key: 'unread', label: 'No leídos', total: 0 },
+      { key: 'read', label: 'Leídos', total: 1 },
+    ]);
+  });
+
+  it('consulta y crea procesos del cliente en ms-ticket y ms-work', async () => {
+    const tickets = await request(app.getHttpServer()).get(`/api/v1/message/conversations/${conversationId}/tickets`).expect(200);
+    expect(tickets.body.data).toMatchObject({ service_id: 50, total: 1, items: [{ id: 12 }] });
+
+    const created = await request(app.getHttpServer())
+      .post(`/api/v1/message/conversations/${conversationId}/tickets`)
+      .set('X-User-Id', '7')
+      .send({ observation: 'Sin internet', reserved_at: '2026-11-14', type_id: 1, usuario: { id: 7 }, origen: 'administrativo' })
+      .expect(201);
+    expect(created.body.data).toMatchObject({ id: 13, origin_id: 3 });
+    const ticketCall = calls.filter((call) => call.path === '/api/v1/ticket/service/50' && call.method === 'POST').pop();
+    expect(ticketCall?.headers['x-user-id']).toBe('7');
+    expect(ticketCall?.body.usuario).toBeUndefined();
+
+    const work = await request(app.getHttpServer()).post(`/api/v1/message/conversations/${conversationId}/works`).set('X-User-Id', '7').send({ observation: 'Traslado' });
+    expect(work.status).toBe(400);
+    expect(work.body.error.message).toBe('reserved_at es obligatorio');
+
+    const other = await request(app.getHttpServer()).get(`/api/v1/message/conversations/${conversationId}/tickets`).query({ service_id: 99 });
+    expect(other.status).toBe(400);
+  });
+
+  it('redirige guardando solo el área y el contenido', async () => {
+    const areas = await request(app.getHttpServer()).get('/api/v1/message/areas/select').expect(200);
+    const support = areas.body.data.items.find((item: any) => item.key === 'soporte');
+    const redirected = await request(app.getHttpServer())
+      .post(`/api/v1/message/conversations/${conversationId}/redirection`)
+      .set('X-User-Id', '7')
+      .send({ area_id: support.value, content: 'Cliente reporta caída del servicio' })
+      .expect(201);
+    expect(redirected.body.data.conversation.area_id).toBe(support.value);
+    expect(redirected.body.data.message).toMatchObject({
+      type: 'redirection',
+      content: 'Cliente reporta caída del servicio',
+      redirection: { area: { id: support.value, key: 'soporte', name: 'Soporte' } },
+    });
+    expect(Object.keys(redirected.body.data.message.redirection)).toEqual(['area']);
+
+    const detail = await request(app.getHttpServer()).get(`/api/v1/message/conversations/${conversationId}`).expect(200);
+    expect(detail.body.data.redirections).toHaveLength(1);
+    const timeline = await request(app.getHttpServer()).get(`/api/v1/message/conversations/${conversationId}/messages`).expect(200);
+    expect(timeline.body.data.items.some((message: any) => message.type === 'redirection')).toBe(false);
+  });
+
+  it('arranca el flujo del bot con el regex y responde con botones', async () => {
+    const actor = { 'X-User-Id': '7' };
+    await request(app.getHttpServer()).post('/api/v1/message/auto-messages').set(actor).send({ key: 'menu_principal', title: 'Menú', content: '¡Hola! ¿En qué te ayudamos?' }).expect(201);
+    const flow = await request(app.getHttpServer())
+      .post('/api/v1/message/flows')
+      .set(actor)
+      .send({
+        key: 'flujo_principal',
+        name: 'Principal',
+        entry_message_key: 'menu_principal',
+        regex_key: 'hola|buenos dias',
+        graph: {
+          nodes: [
+            { id: 'm1', type: 'automessage', position: { x: 0, y: 0 }, data: { messageKey: 'menu_principal' } },
+            { id: 'b1', type: 'button', position: { x: 0, y: 100 }, data: { actionId: 'soporte', label: 'Soporte' } },
+            { id: 'm2', type: 'automessage', position: { x: 0, y: 200 }, data: { message_key: 'soporte_tecnico' } },
+          ],
+          edges: [
+            { id: 'e1', source: 'm1', target: 'b1' },
+            { id: 'e2', source: 'b1', target: 'm2' },
+            { id: 'e3', source: 'm2', target: 'ghost' },
+          ],
+        },
+      })
+      .expect(201);
+    expect(flow.body.data.removed_edges).toEqual([{ id: 'e3', source: 'm2', target: 'ghost', reason: 'orphan' }]);
+    expect(flow.body.data.flow.graph.nodes[0].data).toMatchObject({ message_key: 'menu_principal', ends_flow: false });
+    expect(flow.body.data.synced_message_keys).toEqual(['menu_principal']);
+
+    const before = calls.filter((call) => call.path === '/graph/123/messages').length;
+    await inbound('wamid.in.2', 'Holá, buenos días').expect(200);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const menu = calls.filter((call) => call.path === '/graph/123/messages').slice(before)[0];
+    expect(menu?.body).toMatchObject({ type: 'interactive', interactive: { type: 'button', action: { buttons: [{ type: 'reply', reply: { id: 'soporte', title: 'Soporte' } }] } } });
+
+    await inbound('wamid.in.3', 'Soporte', { type: 'interactive', text: undefined, interactive: { type: 'button_reply', button_reply: { id: 'soporte', title: 'Soporte' } } }).expect(200);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const reply = calls.filter((call) => call.path === '/graph/123/messages').pop();
+    expect(reply?.body).toMatchObject({ type: 'text', text: { body: 'Comunícate a soporte técnico al 302 213 9106.' } });
+
+    const state = await request(app.getHttpServer()).get(`/api/v1/message/flow-user-states/${WA_ID}`).expect(200);
+    expect(state.body.data).toMatchObject({ user_id: WA_ID, flow_key: 'flujo_principal', current_message_key: 'soporte_tecnico', status: 'waiting_agent' });
+  });
+
+  it('envía una campaña con plantilla aprobada y cuenta las entregas', async () => {
+    const actor = { 'X-User-Id': '7' };
+    const sync = await request(app.getHttpServer()).post('/api/v1/message/campaigns/templates/sync').set(actor).expect(200);
+    expect(sync.body.data).toMatchObject({ created: 1, total: 1 });
+    const name = await request(app.getHttpServer())
+      .post('/api/v1/message/campaigns/variables')
+      .set(actor)
+      .send({ component: 'body', name: 'nombre_cliente', position: 1, origin_type: 'client', origin_field: 'full_name', default_value: 'cliente' })
+      .expect(201);
+    const code = await request(app.getHttpServer())
+      .post('/api/v1/message/campaigns/variables')
+      .set(actor)
+      .send({ component: 'body', name: 'codigo_cuenta', position: 2, origin_type: 'service', origin_field: 'code' })
+      .expect(201);
+    const templates = await request(app.getHttpServer()).get('/api/v1/message/campaigns/templates/select').expect(200);
+    const templateId = templates.body.data.items[0].value;
+    await request(app.getHttpServer())
+      .put(`/api/v1/message/campaigns/templates/${templateId}`)
+      .set(actor)
+      .send({ variable_ids: [name.body.data.id, code.body.data.id] })
+      .expect(200);
+    const locked = await request(app.getHttpServer()).put(`/api/v1/message/campaigns/templates/${templateId}`).set(actor).send({ body_text: 'otro' });
+    expect(locked.status).toBe(409);
+
+    const category = await request(app.getHttpServer())
+      .post('/api/v1/message/campaigns/categories')
+      .set(actor)
+      .send({ name: 'Centro', service_ids: [50], phones: ['3109998877'] })
+      .expect(201);
+    const preview = await request(app.getHttpServer()).get(`/api/v1/message/campaigns/categories/${category.body.data.id}/audience`).expect(200);
+    expect(preview.body.data.total).toBe(2);
+
+    const campaign = await request(app.getHttpServer())
+      .post('/api/v1/message/campaigns')
+      .set(actor)
+      .send({ name: 'Promo noviembre', template_id: templateId, category_ids: [category.body.data.id] })
+      .expect(201);
+    const id = campaign.body.data.id;
+    const started = await request(app.getHttpServer()).post(`/api/v1/message/campaigns/${id}/start`).set(actor).expect(200);
+    expect(started.body.data).toMatchObject({ status: 'running', total_recipients: 2, total_pending: 2 });
+
+    const { CampaignWorker } = await import('../src/campaigns/campaign.worker');
+    await app.get(CampaignWorker).tick();
+
+    const templateCalls = calls.filter((call) => call.path === '/graph/123/messages' && call.body?.type === 'template');
+    const toClient = templateCalls.find((call) => call.body.to === WA_ID);
+    expect(toClient?.body.template).toMatchObject({
+      name: 'promo_internet',
+      language: { code: 'es' },
+      components: [{ type: 'body', parameters: [{ type: 'text', text: 'Ana Pérez' }, { type: 'text', text: '1C0050' }] }],
+    });
+    expect(templateCalls.find((call) => call.body.to === '573109998877')?.body.template.components[0].parameters).toEqual([
+      { type: 'text', text: 'cliente' },
+      { type: 'text', text: '-' },
+    ]);
+
+    // La plantilla quedó en el chat del cliente que ya tenía conversación.
+    const timeline = await request(app.getHttpServer()).get(`/api/v1/message/conversations/${conversationId}/messages`).query({ limit: 50 }).expect(200);
+    expect(timeline.body.data.items.pop()).toMatchObject({ type: 'template', content: 'Hola Ana Pérez, tu cuenta 1C0050 tiene una promoción.' });
+
+    const recipients = await request(app.getHttpServer()).get(`/api/v1/message/campaigns/${id}/recipients`).expect(200);
+    const sentId = recipients.body.data.items.find((item: any) => item.phone === WA_ID).message_id;
+    await webhook({ statuses: [{ id: sentId, status: 'delivered' }] }).expect(200);
+    await webhook({ statuses: [{ id: sentId, status: 'read' }] }).expect(200);
+    await webhook({ statuses: [{ id: sentId, status: 'read' }] }).expect(200);
+
+    await app.get(CampaignWorker).tick();
+    const done = await request(app.getHttpServer()).get(`/api/v1/message/campaigns/${id}`).expect(200);
+    expect(done.body.data).toMatchObject({ status: 'completed', total_sent: 2, total_received: 1, total_read: 1, total_failed: 0, total_pending: 0 });
+  });
+
+  it('responde los errores con el sobre estándar', async () => {
+    const notFound = await request(app.getHttpServer()).get('/api/v1/message/conversations/0123456789abcdef01234567');
+    expect(notFound.status).toBe(404);
+    expect(notFound.body).toEqual({ success: false, error: { code: 'NOT_FOUND', message: 'Conversación no encontrada' } });
+    const invalid = await request(app.getHttpServer()).get('/api/v1/message/conversations/abc');
+    expect(invalid.status).toBe(400);
+    const badFilter = await request(app.getHttpServer()).post('/api/v1/message/areas/search').send({ filters: [{ column: 'password', value: 'x' }] });
+    expect(badFilter.status).toBe(400);
+    expect(badFilter.body.error.message).toBe('Columna no permitida: password');
+  });
+});

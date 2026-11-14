@@ -1,0 +1,222 @@
+import type { ObjectId } from 'mongodb';
+import type { CampaignStatus, MessageType, RecipientStatus } from './schemas';
+
+export interface Audit {
+  create_at: Date;
+  create_by: number | null;
+  update_at: Date | null;
+  update_by: number | null;
+  delete_at: Date | null;
+}
+
+export interface AreaDoc extends Audit {
+  _id: ObjectId;
+  name: string;
+  key: string;
+}
+
+export interface MessageAction {
+  type: string;
+  id: string;
+  title: string;
+  target_message_key?: string | null;
+}
+
+export interface AutoMessageDoc extends Audit {
+  _id: ObjectId;
+  key: string;
+  title: string;
+  icon: string | null;
+  content: string;
+  actions?: MessageAction[] | null;
+}
+
+export interface Sender {
+  id: string | number;
+  name: string | null;
+  is_client: boolean;
+}
+
+export interface AreaRef {
+  id: ObjectId;
+  name: string;
+  key: string;
+}
+
+export interface MessageDoc {
+  message_id: string;
+  content: string | null;
+  type: MessageType;
+  is_read?: boolean | null;
+  status?: 'sent' | 'delivered' | 'read' | 'failed' | null;
+  timestamp: number;
+  sender: Sender | null;
+  redirection?: { area: AreaRef | null } | null;
+  document_url?: string | null;
+  file_name?: string | null;
+  mime_type?: string | null;
+  location?: { latitude?: number; longitude?: number; name?: string | null; address?: string | null } | null;
+  bot_key?: string | null;
+  action_id?: string | null;
+  actions?: MessageAction[] | null;
+  campaign_id?: ObjectId | null;
+  reply_to?: string | null;
+  error?: string | null;
+  update_at?: Date | null;
+}
+
+export interface ConversationDoc {
+  _id: ObjectId;
+  phone: string;
+  service_id: number | null;
+  service_ids: number[];
+  name: string;
+  area_id: ObjectId;
+  pinned: boolean;
+  bot_state: Record<string, unknown> | null;
+  unread_count: number;
+  last_message: MessageDoc | null;
+  last_message_at: Date | null;
+  messages: MessageDoc[];
+  create_at: Date;
+  update_at: Date | null;
+}
+
+export interface FlowGraph {
+  nodes: FlowNode[];
+  edges: FlowEdge[];
+  viewport?: { x: number; y: number; zoom: number } | null;
+}
+
+export interface FlowNode {
+  id: string;
+  type?: string | null;
+  position: { x: number; y: number };
+  data: Record<string, any>;
+  [key: string]: any;
+}
+
+export interface FlowEdge {
+  id: string;
+  source: string;
+  target: string;
+  sourceHandle?: string | null;
+  targetHandle?: string | null;
+  type?: string | null;
+  label?: string | null;
+  data?: Record<string, any>;
+  [key: string]: any;
+}
+
+export interface FlowDoc extends Audit {
+  _id: ObjectId;
+  key: string;
+  name: string;
+  description: string | null;
+  active: boolean;
+  entry_message_key: string;
+  regex_key: string;
+  graph: FlowGraph;
+}
+
+export type FlowUserStatus = 'active' | 'waiting_agent' | 'closed';
+
+export interface FlowUserStateDoc {
+  _id: string;
+  user_id: string;
+  flow_key: string | null;
+  current_message_key: string;
+  variables: Record<string, unknown>;
+  status: FlowUserStatus;
+  conversation_id: ObjectId | null;
+  last_interaction_at: Date;
+  create_at: Date | null;
+  update_at: Date | null;
+}
+
+export interface MapNodeStatusDoc extends Audit {
+  _id: ObjectId;
+  description: string;
+  color: string | null;
+}
+
+export interface CampaignDoc extends Audit {
+  _id: ObjectId;
+  name: string;
+  description: string | null;
+  status: CampaignStatus;
+  program_at: Date | null;
+  header_media_url: string | null;
+  daily_shipping_rate: number | null;
+  template_id: ObjectId;
+  category_ids: ObjectId[];
+  total_recipients: number;
+  total_sent: number;
+  total_received: number;
+  total_read: number;
+  total_failed: number;
+  init_at: Date | null;
+  end_at: Date | null;
+}
+
+export interface TemplateButton {
+  type: 'QUICK_REPLY' | 'URL' | 'PHONE_NUMBER' | string;
+  text: string;
+  url?: string | null;
+  phone_number?: string | null;
+}
+
+export interface CampaignTemplateDoc extends Audit {
+  _id: ObjectId;
+  meta_template_id: string | null;
+  name: string;
+  language: string;
+  category: string;
+  status: string;
+  rejection_reason: string | null;
+  header_type: string;
+  header_text: string | null;
+  body_text: string;
+  footer_text: string | null;
+  buttons: TemplateButton[];
+  variable_ids: ObjectId[];
+}
+
+export interface CampaignVariableDoc extends Audit {
+  _id: ObjectId;
+  component: 'header' | 'body' | 'button';
+  name: string;
+  position: number;
+  origin_type: 'static' | 'service' | 'client' | 'recipient';
+  origin_field: string | null;
+  default_value: string | null;
+  description: string | null;
+}
+
+export interface CampaignCategoryDoc extends Audit {
+  _id: ObjectId;
+  name: string;
+  description: string | null;
+  service_ids: number[];
+  phones: string[];
+  filters: unknown[];
+}
+
+export interface CampaignRecipientDoc {
+  _id: ObjectId;
+  campaign_id: ObjectId;
+  phone: string;
+  service_id: number | null;
+  name: string | null;
+  data: Record<string, unknown> | null;
+  parameters: unknown[] | null;
+  status: RecipientStatus;
+  message_id: string | null;
+  error: string | null;
+  sent_at: Date | null;
+  delivered_at: Date | null;
+  read_at: Date | null;
+  failed_at: Date | null;
+  create_at: Date;
+  update_at: Date | null;
+}

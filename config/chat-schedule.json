@@ -1,0 +1,12 @@
+{
+  "timezone": "America/Bogota",
+  "days": {
+    "monday":    { "active": true,  "ranges": [{ "start": "08:15", "end": "20:00" }] },
+    "tuesday":   { "active": true,  "ranges": [{ "start": "08:15", "end": "20:00" }] },
+    "wednesday": { "active": true,  "ranges": [{ "start": "08:15", "end": "20:00" }] },
+    "thursday":  { "active": true,  "ranges": [{ "start": "08:15", "end": "20:00" }] },
+    "friday":    { "active": true,  "ranges": [{ "start": "08:15", "end": "20:00" }] },
+    "saturday":  { "active": true,  "ranges": [{ "start": "08:15", "end": "20:00" }] },
+    "sunday":    { "active": false, "ranges": [{ "start": "08:15", "end": "20:00" }] }
+  }
+}

@@ -1,0 +1,18 @@
+import { Module } from '@nestjs/common';
+import { ConversationsModule } from '../conversations/conversations.module';
+import { AudienceService } from './audience.service';
+import { CampaignWorker } from './campaign.worker';
+import { CampaignsController, CategoriesController, TemplatesController, VariablesController } from './campaigns.controller';
+import { CampaignsService } from './campaigns.service';
+import { CategoriesService } from './categories.service';
+import { TemplatesService } from './templates.service';
+import { VariablesService } from './variables.service';
+
+@Module({
+  imports: [ConversationsModule],
+  // Las rutas fijas (templates, variables, categories) van antes que /campaigns/:id.
+  controllers: [TemplatesController, VariablesController, CategoriesController, CampaignsController],
+  providers: [TemplatesService, VariablesService, CategoriesService, AudienceService, CampaignsService, CampaignWorker],
+  exports: [CampaignsService],
+})
+export class CampaignsModule {}

@@ -1,0 +1,237 @@
+import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
+import { ActorId } from '../common/actor';
+import { PageQuery } from '../common/pagination';
+import { SearchBody } from '../common/search';
+import {
+  CreateCampaignDto,
+  CreateCategoryDto,
+  CreateTemplateDto,
+  CreateVariableDto,
+  UpdateCampaignDto,
+  UpdateCategoryDto,
+  UpdateTemplateDto,
+  UpdateVariableDto,
+} from './campaign.dto';
+import { CampaignsService } from './campaigns.service';
+import { CategoriesService } from './categories.service';
+import { TemplatesService } from './templates.service';
+import { VariablesService } from './variables.service';
+
+@Controller('api/v1/message/campaigns/templates')
+export class TemplatesController {
+  constructor(private readonly templates: TemplatesService) {}
+
+  @Get()
+  list(@Query() query: PageQuery) {
+    return this.templates.list(query);
+  }
+
+  @Get('select')
+  select() {
+    return this.templates.select();
+  }
+
+  @Post('search')
+  @HttpCode(200)
+  search(@Query() query: PageQuery, @Body() body: SearchBody) {
+    return this.templates.list(query, body.filters);
+  }
+
+  /** Trae de Meta las plantillas de la cuenta (estado, textos y botones). */
+  @Post('sync')
+  @HttpCode(200)
+  sync(@ActorId() actorId: number) {
+    return this.templates.sync(actorId);
+  }
+
+  @Get(':id')
+  get(@Param('id') id: string) {
+    return this.templates.get(id);
+  }
+
+  @Post()
+  create(@Body() body: CreateTemplateDto, @ActorId() actorId: number) {
+    return this.templates.create(body, actorId);
+  }
+
+  /** Envía la plantilla a revisión de Meta. */
+  @Post(':id/submit')
+  @HttpCode(200)
+  submit(@Param('id') id: string, @ActorId() actorId: number) {
+    return this.templates.submit(id, actorId);
+  }
+
+  @Put(':id')
+  update(@Param('id') id: string, @Body() body: UpdateTemplateDto, @ActorId() actorId: number) {
+    return this.templates.update(id, body, actorId);
+  }
+
+  @Delete(':id')
+  remove(@Param('id') id: string, @ActorId() actorId: number) {
+    return this.templates.remove(id, actorId);
+  }
+}
+
+@Controller('api/v1/message/campaigns/variables')
+export class VariablesController {
+  constructor(private readonly variables: VariablesService) {}
+
+  @Get()
+  list(@Query() query: PageQuery) {
+    return this.variables.list(query);
+  }
+
+  @Get('select')
+  select() {
+    return this.variables.select();
+  }
+
+  @Post('search')
+  @HttpCode(200)
+  search(@Query() query: PageQuery, @Body() body: SearchBody) {
+    return this.variables.list(query, body.filters);
+  }
+
+  @Get(':id')
+  get(@Param('id') id: string) {
+    return this.variables.get(id);
+  }
+
+  @Post()
+  create(@Body() body: CreateVariableDto, @ActorId() actorId: number) {
+    return this.variables.create(body, actorId);
+  }
+
+  @Put(':id')
+  update(@Param('id') id: string, @Body() body: UpdateVariableDto, @ActorId() actorId: number) {
+    return this.variables.update(id, body, actorId);
+  }
+
+  @Delete(':id')
+  remove(@Param('id') id: string, @ActorId() actorId: number) {
+    return this.variables.remove(id, actorId);
+  }
+}
+
+@Controller('api/v1/message/campaigns/categories')
+export class CategoriesController {
+  constructor(private readonly categories: CategoriesService) {}
+
+  @Get()
+  list(@Query() query: PageQuery) {
+    return this.categories.list(query);
+  }
+
+  @Get('select')
+  select() {
+    return this.categories.select();
+  }
+
+  @Post('search')
+  @HttpCode(200)
+  search(@Query() query: PageQuery, @Body() body: SearchBody) {
+    return this.categories.list(query, body.filters);
+  }
+
+  @Get(':id')
+  get(@Param('id') id: string) {
+    return this.categories.get(id);
+  }
+
+  /** Destinatarios que saldrían hoy de la categoría. */
+  @Get(':id/audience')
+  audience(@Param('id') id: string, @Query('limit') limit?: string) {
+    return this.categories.preview(id, Number(limit) || 50);
+  }
+
+  @Post()
+  create(@Body() body: CreateCategoryDto, @ActorId() actorId: number) {
+    return this.categories.create(body, actorId);
+  }
+
+  @Put(':id')
+  update(@Param('id') id: string, @Body() body: UpdateCategoryDto, @ActorId() actorId: number) {
+    return this.categories.update(id, body, actorId);
+  }
+
+  @Delete(':id')
+  remove(@Param('id') id: string, @ActorId() actorId: number) {
+    return this.categories.remove(id, actorId);
+  }
+}
+
+@Controller('api/v1/message/campaigns')
+export class CampaignsController {
+  constructor(private readonly campaigns: CampaignsService) {}
+
+  @Get()
+  list(@Query() query: PageQuery) {
+    return this.campaigns.list(query);
+  }
+
+  @Post('search')
+  @HttpCode(200)
+  search(@Query() query: PageQuery, @Body() body: SearchBody) {
+    return this.campaigns.list(query, body.filters);
+  }
+
+  @Get(':id')
+  get(@Param('id') id: string) {
+    return this.campaigns.get(id);
+  }
+
+  @Get(':id/stats')
+  stats(@Param('id') id: string) {
+    return this.campaigns.stats(id);
+  }
+
+  @Get(':id/recipients')
+  recipients(@Param('id') id: string, @Query() query: PageQuery) {
+    return this.campaigns.recipients(id, query);
+  }
+
+  @Post(':id/recipients/search')
+  @HttpCode(200)
+  searchRecipients(@Param('id') id: string, @Query() query: PageQuery, @Body() body: SearchBody) {
+    return this.campaigns.recipients(id, query, body.filters);
+  }
+
+  @Post()
+  create(@Body() body: CreateCampaignDto, @ActorId() actorId: number) {
+    return this.campaigns.create(body, actorId);
+  }
+
+  @Put(':id')
+  update(@Param('id') id: string, @Body() body: UpdateCampaignDto, @ActorId() actorId: number) {
+    return this.campaigns.update(id, body, actorId);
+  }
+
+  @Delete(':id')
+  remove(@Param('id') id: string, @ActorId() actorId: number) {
+    return this.campaigns.remove(id, actorId);
+  }
+
+  @Post(':id/start')
+  @HttpCode(200)
+  start(@Param('id') id: string, @ActorId() actorId: number) {
+    return this.campaigns.start(id, actorId);
+  }
+
+  @Post(':id/pause')
+  @HttpCode(200)
+  pause(@Param('id') id: string, @ActorId() actorId: number) {
+    return this.campaigns.pause(id, actorId);
+  }
+
+  @Post(':id/resume')
+  @HttpCode(200)
+  resume(@Param('id') id: string, @ActorId() actorId: number) {
+    return this.campaigns.resume(id, actorId);
+  }
+
+  @Post(':id/cancel')
+  @HttpCode(200)
+  cancel(@Param('id') id: string, @ActorId() actorId: number) {
+    return this.campaigns.cancel(id, actorId);
+  }
+}
