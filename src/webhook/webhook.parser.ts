@@ -117,7 +117,8 @@ export function parseIncoming(message: any, waId: string, profileName: string | 
     } as MessageDoc,
     bot_content: content || actionId,
     action_id: actionId,
-    run_bot: (type === 'text' && Boolean(content)) || ((type === 'interactive' || type === 'button') && Boolean(actionId)),
+    // El audio también pasa por el bot con su texto ("Audio recibido"): lo atiende el flujo audio_no_soportado.
+    run_bot: ((type === 'text' || type === 'audio') && Boolean(content)) || ((type === 'interactive' || type === 'button') && Boolean(actionId)),
   };
 }
 

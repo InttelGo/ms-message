@@ -325,6 +325,8 @@ describe('ms-message (e2e)', () => {
 
   it('arranca el flujo del bot con el regex y responde con botones', async () => {
     const actor = { 'X-User-Id': '7' };
+    // La siembra ya crea flujo_principal: la prueba arma el suyo.
+    await mongo.db(DATABASE).collection('conversation_flows').deleteOne({ key: 'flujo_principal' });
     await request(app.getHttpServer()).post('/api/v1/message/auto-messages').set(actor).send({ key: 'menu_principal', title: 'Menú', content: '¡Hola! ¿En qué te ayudamos?' }).expect(201);
     const flow = await request(app.getHttpServer())
       .post('/api/v1/message/flows')
@@ -361,10 +363,24 @@ describe('ms-message (e2e)', () => {
     await inbound('wamid.in.3', 'Soporte', { type: 'interactive', text: undefined, interactive: { type: 'button_reply', button_reply: { id: 'soporte', title: 'Soporte' } } }).expect(200);
     await new Promise((resolve) => setTimeout(resolve, 500));
     const reply = calls.filter((call) => call.path === '/graph/123/messages').pop();
-    expect(reply?.body).toMatchObject({ type: 'text', text: { body: 'Comunícate a soporte técnico al 302 213 9106.' } });
+    expect(reply?.body).toMatchObject({ type: 'text', text: { body: expect.stringContaining('302 213 9106') } });
 
     const state = await request(app.getHttpServer()).get(`/api/v1/message/flow-user-states/${WA_ID}`).expect(200);
     expect(state.body.data).toMatchObject({ user_id: WA_ID, flow_key: 'flujo_principal', current_message_key: 'soporte_tecnico', status: 'waiting_agent' });
+
+    // Una nota de voz: el bot pide que escriba; una segunda seguida no repite el aviso ni mueve el flujo.
+    const voice = { type: 'audio', text: undefined, audio: { id: 'media-audio-1', mime_type: 'audio/ogg; codecs=opus', voice: true } };
+    const beforeAudio = calls.filter((call) => call.path === '/graph/123/messages').length;
+    await inbound('wamid.in.audio.1', '', voice).expect(200);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const audioReplies = calls.filter((call) => call.path === '/graph/123/messages').slice(beforeAudio);
+    expect(audioReplies).toHaveLength(1);
+    expect(audioReplies[0].body).toMatchObject({ type: 'text', text: { body: expect.stringContaining('no permite reproducir audios') } });
+    await inbound('wamid.in.audio.2', '', { ...voice, audio: { ...voice.audio, id: 'media-audio-2' } }).expect(200);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(calls.filter((call) => call.path === '/graph/123/messages').slice(beforeAudio)).toHaveLength(1);
+    const after = await request(app.getHttpServer()).get(`/api/v1/message/flow-user-states/${WA_ID}`).expect(200);
+    expect(after.body.data).toMatchObject({ current_message_key: 'soporte_tecnico' });
   });
 
   it('envía una campaña con plantilla aprobada y cuenta las entregas', async () => {

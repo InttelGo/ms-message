@@ -49,10 +49,9 @@ export class ComboPayService {
     return invoices?.length ? { identification: key, invoices } : null;
   }
 
+  /** Lo que se le envía al cliente sale solo del archivo: el número de cada factura. */
   paymentLinks(invoices: Invoice[]): string[] {
-    const base = this.config.chat.combopay_base_url;
-    const organization = this.config.chat.combopay_organization;
-    return invoices.map((invoice) => [base, organization, invoice.invoice_number].filter(Boolean).join('/'));
+    return invoices.map((invoice) => invoice.invoice_number);
   }
 
   private async index(): Promise<Map<string, Invoice[]>> {

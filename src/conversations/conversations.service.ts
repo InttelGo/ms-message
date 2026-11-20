@@ -67,6 +67,11 @@ const RECOUNT_STAGE = {
   },
 };
 
+/** Conversación de la lista con el resumen del servicio (ms-service). */
+export type ConversationListItem = ConversationSummary & {
+  service: { id: number; code: string | null; client: { id: number | null; full_name: string | null } | null } | null;
+};
+
 @Injectable()
 export class ConversationsService {
   private readonly log = new Logger(ConversationsService.name);
@@ -84,7 +89,7 @@ export class ConversationsService {
 
   // ─── Consultas ────────────────────────────────────────────────────────────
 
-  async list(query: ConversationListQuery): Promise<Page<ConversationSummary> & { matched_messages: unknown[] }> {
+  async list(query: ConversationListQuery): Promise<Page<ConversationListItem> & { matched_messages: unknown[] }> {
     const skip = Math.max(query.skip ?? 0, 0);
     const limit = Math.min(Math.max(query.limit ?? 20, 1), 200);
     const base = this.baseFilter(query.area_id, query.read);
@@ -100,7 +105,29 @@ export class ConversationsService {
       this.mongo.conversations.countDocuments(filter),
       search ? this.searchMessagesInArea(base, search) : Promise.resolve([]),
     ]);
-    return { ...pageOf(items as ConversationSummary[], total, skip, limit), matched_messages: matched };
+    const withService = await this.attachServiceSummary(items as ConversationSummary[]);
+    return { ...pageOf(withService, total, skip, limit), matched_messages: matched };
+  }
+
+  /**
+   * Para la lista del chat: código del servicio y nombre del cliente de cada conversación.
+   * Una sola consulta a ms-service por página; si no responde, la lista sale sin `service`.
+   */
+  private async attachServiceSummary(items: ConversationSummary[]): Promise<ConversationListItem[]> {
+    const found = await this.services.findByIds(items.map((item) => Number(item.service_id)));
+    return items.map((item) => {
+      const service = item.service_id != null ? found.get(Number(item.service_id)) : undefined;
+      return {
+        ...item,
+        service: service
+          ? {
+              id: service.id,
+              code: service.code ?? null,
+              client: service.client ? { id: service.client.id, full_name: service.client.full_name ?? null } : null,
+            }
+          : null,
+      };
+    });
   }
 
   /** Conversaciones con mensajes del cliente sin leer y sin pendientes, por área. */

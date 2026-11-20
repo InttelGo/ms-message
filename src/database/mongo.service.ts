@@ -4,6 +4,7 @@ import { APP_CONFIG, AppConfig } from '../config/env';
 import type {
   AreaDoc,
   AutoMessageDoc,
+  QuickResponseDoc,
   CampaignCategoryDoc,
   CampaignDoc,
   CampaignRecipientDoc,
@@ -45,6 +46,9 @@ export class MongoService implements OnModuleInit, OnApplicationShutdown {
   }
   get autoMessages(): Collection<AutoMessageDoc> {
     return this.db.collection<AutoMessageDoc>(COLLECTIONS.auto_messages);
+  }
+  get quickResponses(): Collection<QuickResponseDoc> {
+    return this.db.collection<QuickResponseDoc>(COLLECTIONS.quick_responses);
   }
   get conversations(): Collection<ConversationDoc> {
     return this.db.collection<ConversationDoc>(COLLECTIONS.conversations);

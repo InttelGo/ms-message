@@ -101,7 +101,7 @@ export class BotService {
     if (!action_id && open) {
       for (const flow of await this.flows.activeFlows()) {
         if (flow.graph && matchesRegexKey(content, flow.regex_key)) {
-          return this.start(flow, conversation);
+          return this.start(flow, conversation, history);
         }
       }
     }
@@ -149,8 +149,16 @@ export class BotService {
     return { handled: false, steps: [] };
   }
 
-  private async start(flow: FlowDoc, conversation: ConversationSummary): Promise<BotResult> {
+  private async start(flow: FlowDoc, conversation: ConversationSummary, history: MessageDoc[]): Promise<BotResult> {
     const entry = resolveEntryMessage(flow);
+    // Flujo de una sola respuesta (p. ej. audio_no_soportado): responde sin mover al cliente del paso en que iba
+    // y no repite la respuesta si fue lo último que mandó el bot.
+    if (isOneShot(flow.graph, entry)) {
+      const lastBot = [...history].reverse().find((message) => message.type !== 'redirection' && !message.sender?.is_client);
+      if (lastBot?.bot_key === entry) return { handled: false, steps: [] };
+      await this.sendFlowMessage(flow.graph, conversation, entry, {});
+      return { handled: true, step: entry, steps: [entry], started: true };
+    }
     await this.states.save({
       user_id: conversation.phone,
       conversation_id: conversation._id,
@@ -207,11 +215,17 @@ export class BotService {
       }
       const links = this.combopay.paymentLinks(result.invoices);
       const first = result.invoices[0];
+      const linksTitle = links.length > 1 ? 'Links de pago' : 'Link de pago';
+      // Nombres en español (los de los mensajes guardados) y en inglés (los de versiones anteriores).
       const content = await this.messages.render(AUTO_MESSAGE_KEYS.PAYMENT_LINK_GENERATED, {
+        nombre: first.name,
         name: first.name,
+        cedula: result.identification,
         identification: result.identification,
+        telefono: first.phone || 'N/A',
         phone: first.phone || 'N/A',
-        links_title: links.length > 1 ? 'Links de pago' : 'Link de pago',
+        titulo_links: linksTitle,
+        links_title: linksTitle,
         links: links.length > 1 ? links.map((link, index) => `${index + 1}. ${link}`).join('\n') : links[0] ?? '',
       });
       await this.sendBotMessage(conversation, content, AUTO_MESSAGE_KEYS.PAYMENT_LINK_GENERATED);
@@ -267,9 +281,17 @@ function lastBotMessageKey(history: MessageDoc[]): string | null {
   for (let index = history.length - 1; index >= 0; index -= 1) {
     const message = history[index];
     if (message.type === 'redirection') continue;
+    // El aviso de audio (flujo de una sola respuesta) no es un paso del flujo: se sigue buscando el anterior.
+    if (!message.sender?.is_client && message.bot_key === AUTO_MESSAGE_KEYS.AUDIO_NOT_SUPPORTED) continue;
     if (!message.sender?.is_client) return message.bot_key ?? null;
   }
   return null;
+}
+
+/** Un solo mensaje que termina el flujo, sin botones ni mensajes siguientes. */
+function isOneShot(graph: FlowGraph, key: string): boolean {
+  const node = findAutomessageNode(graph, key);
+  return Boolean(node && isTerminal(graph, key) && edgesFrom(graph, node.id).length === 0);
 }
 
 function isTerminal(graph: FlowGraph, key: string): boolean {
@@ -336,6 +358,10 @@ export function transitionVariables(transition: Transition, content: string, cur
   }
   if (text && (currentKey === AUTO_MESSAGE_KEYS.REQUEST_PLAN_ADDRESS || transition.target_message_key === AUTO_MESSAGE_KEYS.COVERAGE_ADVISOR_CONTACT)) {
     variables.address = text;
+    variables.direccion = text;
+  }
+  if (text && transition.target_message_key === AUTO_MESSAGE_KEYS.ADVISOR_REQUEST) {
+    variables.problema = text;
   }
   return variables;
 }

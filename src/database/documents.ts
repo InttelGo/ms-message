@@ -31,6 +31,15 @@ export interface AutoMessageDoc extends Audit {
   actions?: MessageAction[] | null;
 }
 
+/** Respuesta rápida de un asesor: `key` es el atajo que escribe en el chat (único por usuario). */
+export interface QuickResponseDoc extends Audit {
+  _id: ObjectId;
+  user_id: number;
+  key: string;
+  content: string;
+  active: boolean;
+}
+
 export interface Sender {
   id: string | number;
   name: string | null;

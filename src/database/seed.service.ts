@@ -3,18 +3,42 @@ import { ObjectId } from 'mongodb';
 import { APP_CONFIG, AppConfig } from '../config/env';
 import { AUTO_MESSAGE_DEFAULTS } from '../bot/auto-message-keys';
 import { MongoService } from './mongo.service';
+import { QUICK_RESPONSES } from './quick-responses.seed';
+import { FLOWS } from './flows.seed';
+import { prepareGraphForSave } from '../flows/flow-graph';
 
-/** Ids fijos: el App usa el del área general (665f…0001) como área por defecto en sus rutas. */
+/**
+ * Áreas de la base actual, con sus ids fijos: las conversaciones y los flujos las referencian por id y el App usa
+ * la general (665f…0001) como área por defecto en sus rutas.
+ */
 const AREAS = [
   { id: '665f00000000000000000001', key: 'general', name: 'General' },
   { id: '665f00000000000000000002', key: 'ventas', name: 'Ventas' },
   { id: '665f00000000000000000003', key: 'soporte', name: 'Soporte' },
   { id: '665f00000000000000000004', key: 'facturacion', name: 'Facturación' },
-  { id: '665f00000000000000000005', key: 'solicitudes', name: 'Solicitudes' },
-  { id: '665f00000000000000000006', key: 'quejas', name: 'Quejas' },
+  { id: '665f00000000000000000005', key: 'traslado', name: 'Traslados' },
+  { id: '665f00000000000000000006', key: 'instalacion', name: 'Instalaciones' },
+  { id: '665f00000000000000000007', key: 'cambio-plan', name: 'Cambios de plan' },
+  { id: '665f00000000000000000008', key: 'lk-pago', name: 'Link de Pago' },
+  { id: '665f00000000000000000009', key: 'lk-pago-lk', name: 'Link de pago LK' },
+  { id: '665f00000000000000000010', key: 'pqr', name: 'PQR' },
+  { id: '665f00000000000000000011', key: 'cesion-contrato', name: 'Cesiones de contrato' },
+  { id: '665f00000000000000000012', key: 'compromiso', name: 'Compromisos' },
+  { id: '665f00000000000000000013', key: 'cambio-fecha', name: 'Cambios de fecha' },
+  { id: '665f00000000000000000014', key: 'reconexion', name: 'Reconexiones' },
+  { id: '665f00000000000000000015', key: 'retencion', name: 'Retencion' },
+  { id: '665f00000000000000000016', key: 'mora', name: 'Moras' },
+  { id: '665f00000000000000000017', key: 'nuplin', name: 'Nuplin' },
+  { id: '665f00000000000000000018', key: 'retiros', name: 'Retiros' },
+  { id: '665f00000000000000000019', key: 'publicidad', name: 'Publicidades' },
+  { id: '665f00000000000000000020', key: 'premio', name: 'Premios' },
+  { id: '665f00000000000000000021', key: 'no-cobertura', name: 'No cobertura' },
 ];
 
-/** Con APP_SEED=true crea las áreas y los mensajes automáticos que el bot necesita, si no existen. */
+/**
+ * Con APP_SEED=true crea las áreas, los mensajes automáticos que el bot necesita y las respuestas rápidas de los
+ * asesores, si no existen. Lo que ya existe no se toca (un asesor pudo editar su respuesta).
+ */
 @Injectable()
 export class SeedService implements OnApplicationBootstrap {
   private readonly log = new Logger(SeedService.name);
@@ -29,23 +53,29 @@ export class SeedService implements OnApplicationBootstrap {
     const now = new Date();
     let created = 0;
     for (const area of AREAS) {
-      const result = await this.mongo.areas.updateOne(
-        { key: area.key },
-        {
-          $setOnInsert: {
-            _id: new ObjectId(area.id),
-            key: area.key,
-            name: area.name,
-            create_at: now,
-            create_by: null,
-            update_at: null,
-            update_by: null,
-            delete_at: null,
-          },
-        },
-        { upsert: true },
-      );
-      created += result.upsertedCount;
+      // Por id: si ese id ya existe (aunque tenga otra llave) no se toca, solo se avisa.
+      const existing = await this.mongo.areas.findOne({ _id: new ObjectId(area.id) });
+      if (existing) {
+        if (existing.key !== area.key) {
+          this.log.warn(`Siembra: el área ${area.id} es "${existing.key}" y se esperaba "${area.key}"; no se modifica`);
+        }
+        continue;
+      }
+      if (await this.mongo.areas.findOne({ key: area.key })) {
+        this.log.warn(`Siembra: ya existe un área "${area.key}" con otro id; no se crea ${area.id}`);
+        continue;
+      }
+      await this.mongo.areas.insertOne({
+        _id: new ObjectId(area.id),
+        key: area.key,
+        name: area.name,
+        create_at: now,
+        create_by: null,
+        update_at: null,
+        update_by: null,
+        delete_at: null,
+      });
+      created += 1;
     }
     for (const message of AUTO_MESSAGE_DEFAULTS) {
       const result = await this.mongo.autoMessages.updateOne(
@@ -56,7 +86,7 @@ export class SeedService implements OnApplicationBootstrap {
             title: message.title,
             icon: message.icon,
             content: message.content,
-            actions: [],
+            actions: message.actions,
             create_at: now,
             create_by: null,
             update_at: null,
@@ -68,6 +98,52 @@ export class SeedService implements OnApplicationBootstrap {
       );
       created += result.upsertedCount;
     }
+    for (const flow of FLOWS) {
+      const result = await this.mongo.flows.updateOne(
+        { key: flow.key },
+        {
+          $setOnInsert: {
+            key: flow.key,
+            name: flow.name,
+            description: null,
+            active: true,
+            entry_message_key: flow.entry_message_key,
+            regex_key: flow.regex_key,
+            graph: prepareGraphForSave(flow.graph).graph,
+            create_at: now,
+            create_by: null,
+            update_at: null,
+            update_by: null,
+            delete_at: null,
+          },
+        },
+        { upsert: true },
+      );
+      created += result.upsertedCount;
+    }
+    const quick = await this.mongo.quickResponses.bulkWrite(
+      QUICK_RESPONSES.map((item) => ({
+        updateOne: {
+          filter: { user_id: item.user_id, key: item.key, delete_at: null },
+          update: {
+            $setOnInsert: {
+              user_id: item.user_id,
+              key: item.key,
+              content: item.content,
+              active: item.active,
+              create_at: now,
+              create_by: null,
+              update_at: null,
+              update_by: null,
+              delete_at: null,
+            },
+          },
+          upsert: true,
+        },
+      })),
+      { ordered: false },
+    );
+    created += quick.upsertedCount;
     if (created > 0) {
       this.log.log(`Siembra: ${created} registro(s) creados`);
     }

@@ -46,7 +46,7 @@ Lo que no es de este dominio se consulta por HTTP:
 
 **Estados de entrega.** Los `statuses` del webhook actualizan `status` del mensaje (`sent`, `delivered`, `read`, `failed`) y, si el mensaje es de una campaña, el destinatario y los totales (cada destinatario cuenta una sola vez por estado).
 
-**Bot.** Corre aparte del webhook (el webhook responde de inmediato). Fuera de horario manda `ausencia` una vez. En horario arranca el primer flujo activo cuyo `regex_key` coincide (los distintos a `flujo_principal` van primero) y sigue los botones (`action_id`) o la condición del nodo (`identification_valid`, `valid_number`, `plan_number_1_10`; salidas `si` / `no`). Un automessage sin salidas termina el flujo y el cliente queda `waiting_agent`. Variables del link de pago: `{{name}}`, `{{identification}}`, `{{phone}}`, `{{links_title}}`, `{{links}}`.
+**Bot.** Corre aparte del webhook (el webhook responde de inmediato). Fuera de horario manda `ausencia` una vez. En horario arranca el primer flujo activo cuyo `regex_key` coincide (los distintos a `flujo_principal` van primero) y sigue los botones (`action_id`) o la condición del nodo (`identification_valid`, `valid_number`, `plan_number_1_10`; salidas `si` / `no`). Un automessage sin salidas termina el flujo y el cliente queda `waiting_agent`. Variables: link de pago `{{nombre}}`, `{{cedula}}`, `{{telefono}}`, `{{titulo_links}}`, `{{links}}` (también los nombres viejos `{{name}}`, `{{identification}}`, `{{phone}}`, `{{links_title}}`); cobertura `{{plan}}` y `{{direccion}}`; `solicitud_asesor` `{{problema}}`. Una nota de voz llega al bot como el texto `Audio recibido` y la atiende el flujo `audio_no_soportado` (regex `^audio recibido$`). Un flujo de una sola respuesta (un mensaje terminal sin salidas) responde sin cambiar el paso en que iba el cliente y no se repite si fue lo último que mandó el bot.
 
 **Campañas.** `draft` → `start` arma los destinatarios (únicos por teléfono) y la deja `scheduled` (si `program_at` es futuro) o `running`. Cada `CAMPAIGN_TICK_MS` el worker envía hasta `CAMPAIGN_BATCH_SIZE` por campaña respetando `daily_shipping_rate` (día de Bogotá). Sin pendientes queda `completed`. `pause`, `resume` y `cancel` (los pendientes pasan a `skipped`). Si el cliente ya tiene chat, la plantilla enviada queda en su conversación.
 
@@ -68,7 +68,7 @@ docker compose up --build
 
 Puerto `8041`. Salud: `GET /health`. Necesita MongoDB 6 o superior.
 
-Con `APP_SEED=true` se crean, si no existen, las áreas `general`, `ventas`, `soporte`, `facturacion`, `solicitudes`, `quejas` y los mensajes automáticos que usa el bot.
+Con `APP_SEED=true` se crean, si no existen, las 21 áreas de la base actual con sus ids fijos (`665f…0001` general a `665f…0021` no-cobertura), los mensajes automáticos que usa el bot, los flujos `flujo_principal`, `compania_torneo` y `audio_no_soportado` (`src/database/flows.seed.ts`) y las respuestas rápidas de los asesores (`src/database/quick-responses.seed.ts`).
 
 Pruebas (la de punta a punta usa un MongoDB real en `MONGO_TEST_URL`, por defecto `mongodb://localhost:27099`):
 

@@ -18,6 +18,7 @@ export const COLLECTIONS = {
   campaign_variables: 'campaign_variables',
   campaign_categories: 'campaign_categories',
   campaign_recipients: 'campaign_recipients',
+  quick_responses: 'quick_responses',
 } as const;
 
 const DATE_OR_NULL = { bsonType: ['date', 'null'] };
@@ -420,6 +421,31 @@ export const campaignRecipientSchema: CollectionSchema = {
   ],
 };
 
+export const quickResponseSchema: CollectionSchema = {
+  collection: COLLECTIONS.quick_responses,
+  validator: {
+    $jsonSchema: {
+      bsonType: 'object',
+      required: ['user_id', 'key', 'content', 'active', 'create_at'],
+      properties: {
+        user_id: { bsonType: ['int', 'long'], description: 'Usuario (ms-user) dueño de la respuesta' },
+        key: { bsonType: 'string', minLength: 1, description: 'Atajo, p. ej. /saludo' },
+        content: { bsonType: 'string', minLength: 1 },
+        active: { bsonType: 'bool' },
+        ...AUDIT,
+      },
+    },
+  },
+  indexes: [
+    {
+      keys: { user_id: 1, key: 1 },
+      // Solo entre las no eliminadas: se puede volver a crear un atajo que se borró.
+      options: { unique: true, name: 'uniq_quick_response_user_key', partialFilterExpression: { delete_at: { $type: 'null' } } },
+    },
+    { keys: { user_id: 1, active: 1 }, options: { name: 'idx_quick_response_user_active' } },
+  ],
+};
+
 export const ALL_SCHEMAS: CollectionSchema[] = [
   areaSchema,
   autoMessageSchema,
@@ -432,4 +458,5 @@ export const ALL_SCHEMAS: CollectionSchema[] = [
   campaignVariableSchema,
   campaignCategorySchema,
   campaignRecipientSchema,
+  quickResponseSchema,
 ];

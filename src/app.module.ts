@@ -2,6 +2,7 @@ import { Global, Module } from '@nestjs/common';
 import { APP_FILTER, APP_INTERCEPTOR } from '@nestjs/core';
 import { AreasModule } from './areas/areas.module';
 import { AutoMessagesModule } from './auto-messages/auto-messages.module';
+import { QuickResponsesModule } from './quick-responses/quick-responses.module';
 import { BotModule } from './bot/bot.module';
 import { CampaignsModule } from './campaigns/campaigns.module';
 import { HttpExceptionFilter } from './common/http-exception.filter';
@@ -31,6 +32,7 @@ class ConfigModule {}
     RealtimeModule,
     AreasModule,
     AutoMessagesModule,
+    QuickResponsesModule,
     MapNodeStatusesModule,
     FlowsModule,
     ConversationsModule,
