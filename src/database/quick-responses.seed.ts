@@ -152,26 +152,26 @@ const one = (user_id: number, key: string, content: string, active = true): Quic
 // ---------------------------------------------------------------- por usuario
 
 export const QUICK_RESPONSES: QuickResponseSeed[] = [
-  ...sales(27, { '/Gracias': '¡Muchas gracias por preferirnos! Esperamos poder servirte nuevamente.' }),
-  one(27, '/noche', 'Buenas noches, gracias por comunicarse con la línea de ventas de Inttel Go ¿En que le podemos ayudar?.\n'),
-  one(27, '/zona2', 'Estimado usuario, le informamos que actualmente se presenta una falla general que está afectando el servicio de internet en la zona de LUCERO y PARAÍSO. Nuestro equipo técnico ya se encuentra trabajando para identificar la causa y restablecer el servicio en el menor tiempo posible.\n\nLamentamos los inconvenientes ocasionados y agradecemos su comprensión y paciencia. Tan pronto la incidencia sea solucionada, el servicio se normalizará de manera automática.'),
+  ...sales(19, { '/Gracias': '¡Muchas gracias por preferirnos! Esperamos poder servirte nuevamente.' }),
+  one(19, '/noche', 'Buenas noches, gracias por comunicarse con la línea de ventas de Inttel Go ¿En que le podemos ayudar?.\n'),
+  one(19, '/zona2', 'Estimado usuario, le informamos que actualmente se presenta una falla general que está afectando el servicio de internet en la zona de LUCERO y PARAÍSO. Nuestro equipo técnico ya se encuentra trabajando para identificar la causa y restablecer el servicio en el menor tiempo posible.\n\nLamentamos los inconvenientes ocasionados y agradecemos su comprensión y paciencia. Tan pronto la incidencia sea solucionada, el servicio se normalizará de manera automática.'),
 
-  ...sales(70, {
+  ...sales(54, {
     '/Gracias': '¡Muchas gracias por preferirnos! Esperamos servirte nuevamente ',
     '/Documentos': documentos('6'),
     '/Horario': 'Nuestro horario de atención.\nLunes a Viernes de 8:20 am a 12:00 - 1:00 pm a 5:00 pm\nsábados de 8:20 am a 12:00 pm.',
     '/Repetidor': repetidor('110.000'),
   }),
-  one(70, '/win', 'Estimado usuario, podemos ofrecerle el servcio de  WINSPORT, manejamos los siguientes planes:\nPlan personal : 1 pantalla por una valor de 25.000 la mensualidad.\nPlan familiar: 3 pantallas por un valor de 55.000 la mensualidad. \nTiempo de instalacion de 3 a 5 dias habiles y cuenta con una clausula de permanencia de 10 meses.'),
+  one(54, '/win', 'Estimado usuario, podemos ofrecerle el servcio de  WINSPORT, manejamos los siguientes planes:\nPlan personal : 1 pantalla por una valor de 25.000 la mensualidad.\nPlan familiar: 3 pantallas por un valor de 55.000 la mensualidad. \nTiempo de instalacion de 3 a 5 dias habiles y cuenta con una clausula de permanencia de 10 meses.'),
 
   // 78 no tiene /Ayuda: en su lugar quedó /prueba, inactiva.
   ...sales(78).filter((item) => item.key !== '/Ayuda'),
   one(78, '/prueba', '¿Hay algo mas en que le podamos ayudar?', false),
   one(78, '/Creacion', '*esto es una prueba de creacion*'),
 
-  ...sales(4),
-  ...sales(64),
-  ...sales(82, {
+  ...sales(3),
+  ...sales(48),
+  ...sales(62, {
     '/Gracias': '¡Muchas gracias por preferirnos!, Esperamos servirte nuevamente.',
     '/Documentos': DOCUMENTOS_FOTO,
     '/Solicitud':
@@ -181,8 +181,8 @@ export const QUICK_RESPONSES: QuickResponseSeed[] = [
 
   one(0, '/prueba', 'esto es una prueba de mensaje rapido'),
 
-  ...support(59),
-  ...support(86),
-  ...support(44),
-  ...support(85),
+  ...support(43),
+  ...support(65),
+  ...support(30),
+  ...support(64),
 ];

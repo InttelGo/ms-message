@@ -15,6 +15,16 @@ const COLUMNS = { ...AUDIT_COLUMNS, name: { type: 'string' as const }, key: { ty
 const PAGE = { sortable: ['id', 'name', 'key', 'create_at', 'update_at'], default_sort: 'name', default_order: 'asc' as const };
 const ACTIVE: Filter<AreaDoc> = { delete_at: null };
 
+/** General abre la lista; el resto sigue en orden alfabético. */
+function generalFirst<T extends { key?: string | null; name?: string | null }>(areas: T[]): T[] {
+  return [...areas].sort((left, right) => {
+    const rank = (area: T) => (area.key === 'general' || area.name?.toLowerCase() === 'general' ? 0 : 1);
+    const byRank = rank(left) - rank(right);
+    if (byRank !== 0) return byRank;
+    return String(left.name ?? '').localeCompare(String(right.name ?? ''), 'es');
+  });
+}
+
 @Injectable()
 export class AreasService {
   constructor(
@@ -30,14 +40,14 @@ export class AreasService {
   }
 
   async select(): Promise<{ items: { value: string; label: string; key: string }[] }> {
-    const areas = await this.mongo.areas.find(ACTIVE).sort({ name: 1 }).toArray();
+    const areas = generalFirst(await this.mongo.areas.find(ACTIVE).toArray());
     return { items: areas.map((area) => ({ value: area._id.toHexString(), label: area.name, key: area.key })) };
   }
 
   /** Áreas con la cantidad de conversaciones que tienen mensajes del cliente sin leer. */
   async withUnread(): Promise<(AreaDoc & { unread_chats: number })[]> {
     const [areas, counts] = await Promise.all([
-      this.mongo.areas.find(ACTIVE).sort({ name: 1 }).toArray(),
+      this.mongo.areas.find(ACTIVE).toArray(),
       this.mongo.conversations
         .aggregate<{ _id: unknown; total: number }>([
           { $match: { unread_count: { $gt: 0 } } },
@@ -46,7 +56,7 @@ export class AreasService {
         .toArray(),
     ]);
     const byArea = new Map(counts.map((row) => [String(row._id), row.total]));
-    return areas.map((area) => ({ ...area, unread_chats: byArea.get(area._id.toHexString()) ?? 0 }));
+    return generalFirst(areas).map((area) => ({ ...area, unread_chats: byArea.get(area._id.toHexString()) ?? 0 }));
   }
 
   async get(id: string): Promise<AreaDoc> {
