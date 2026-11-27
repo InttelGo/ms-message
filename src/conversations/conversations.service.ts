@@ -10,6 +10,7 @@ import { escapeRegex, trimOrNull } from '../common/text';
 import type { AreaRef, ConversationDoc, MessageDoc, Sender } from '../database/documents';
 import { MongoService } from '../database/mongo.service';
 import { MetaClient } from '../integrations/meta.client';
+import { NotificationClient } from '../integrations/notification.client';
 import { digits } from '../integrations/phone';
 import { ServiceClient, ServiceSummary } from '../integrations/service.client';
 import { UserClient } from '../integrations/user.client';
@@ -84,6 +85,7 @@ export class ConversationsService {
     private readonly meta: MetaClient,
     private readonly realtime: RealtimeService,
     private readonly typing: TypingRegistry,
+    private readonly notifications: NotificationClient,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -307,6 +309,15 @@ export class ConversationsService {
       conversation,
       message,
     });
+    this.notifications.notify({
+      groups: this.config.notifications.conversation_groups,
+      event: 'conversation.redirected',
+      action: `ha redirigido la conversación de ${conversation.name ?? conversation.phone} al área ${area.name}`,
+      content: message.content,
+      reference_id: String(current._id),
+      sender_id: actorId,
+      data: { area_id: String(area.id), area_key: area.key, phone: conversation.phone },
+    });
     return { conversation, message };
   }
 
@@ -402,6 +413,15 @@ export class ConversationsService {
     const conversation = await this.summary(existing._id);
     if (created) {
       this.realtime.broadcast(SERVER_EVENTS.CONVERSATION_CREATED, { conversation, message: incoming.message, area_id: conversation.area_id });
+      this.notifications.notify({
+        groups: this.config.notifications.conversation_groups,
+        event: 'conversation.created',
+        sender_name: conversation.name ?? conversation.phone,
+        action: 'ha iniciado una nueva conversación de WhatsApp',
+        content: incoming.message.content,
+        reference_id: String(conversation._id),
+        data: { phone: conversation.phone },
+      });
     }
     this.realtime.broadcast(SERVER_EVENTS.MESSAGE_CREATED, {
       conversation,
