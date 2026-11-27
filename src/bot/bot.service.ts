@@ -1,4 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { normalizeText } from '../common/text';
 import { APP_CONFIG, AppConfig } from '../config/env';
 import { AutoMessagesService } from '../auto-messages/auto-messages.service';
 import { BOT_SENDER, ConversationsService, ConversationSummary } from '../conversations/conversations.service';
@@ -92,10 +93,15 @@ export class BotService {
     const state = await this.states.find(waId);
     const lastBotKey = state?.current_message_key || lastBotMessageKey(history);
 
+    // El cliente pide un asesor ("asesor") mientras sigue en un flujo: el flujo se finaliza y el bot deja de
+    // responderle hasta que arranque otro flujo. Luego se sigue con la ausencia si está fuera de horario.
+    const advisorClosed = !action_id && mentionsAdvisor(content) ? await this.closeForAdvisor(conversation, state, lastBotKey) : false;
+
     if (!open && !history.some((message) => !message.sender?.is_client && message.bot_key === AUTO_MESSAGE_KEYS.ABSENCE)) {
       await this.sendAutoMessage(conversation, AUTO_MESSAGE_KEYS.ABSENCE);
       return { handled: true, step: AUTO_MESSAGE_KEYS.ABSENCE, steps: [AUTO_MESSAGE_KEYS.ABSENCE] };
     }
+    if (advisorClosed) return { handled: true, steps: [], via: 'advisor' };
 
     // Arranque: el primer flujo activo cuyo regex coincide (los distintos al principal van primero).
     if (!action_id && open) {
@@ -109,9 +115,11 @@ export class BotService {
     const flow = await this.flowFor(state);
     if (!flow?.graph) return { handled: false, steps: [] };
 
+    // Un flujo cerrado (el cliente pidió asesor) no sigue avanzando aunque el historial tenga mensajes del bot.
     const inFlow =
-      Boolean(state?.current_message_key && (state.status === 'active' || state.status === 'waiting_agent')) ||
-      Boolean(lastBotKey && lastBotKey !== AUTO_MESSAGE_KEYS.ABSENCE);
+      state?.status !== 'closed' &&
+      (Boolean(state?.current_message_key && (state.status === 'active' || state.status === 'waiting_agent')) ||
+        Boolean(lastBotKey && lastBotKey !== AUTO_MESSAGE_KEYS.ABSENCE));
     // Si quedó atascado en un error_* sin salida automática, se evalúa desde el siguiente mensaje del grafo.
     const recovery = lastBotKey?.startsWith('error_') ? autoContinueChain(flow.graph, lastBotKey)[0] ?? null : null;
     const current = recovery || lastBotKey || flow.entry_message_key;
@@ -147,6 +155,26 @@ export class BotService {
       }
     }
     return { handled: false, steps: [] };
+  }
+
+  /**
+   * Finaliza el flujo en curso cuando el cliente escribe "asesor". Solo aplica si sigue en un paso del flujo: estado
+   * `active` o, sin estado guardado, un mensaje del bot en el historial. Si ya terminó (`waiting_agent`) o ya estaba
+   * cerrado no hace nada. Devuelve si cerró el flujo.
+   */
+  private async closeForAdvisor(conversation: ConversationSummary, state: FlowUserStateDoc | null, lastBotKey: string | null): Promise<boolean> {
+    const currentKey = state ? (state.status === 'active' ? state.current_message_key : null) : lastBotKey;
+    if (!currentKey || currentKey === AUTO_MESSAGE_KEYS.ABSENCE) return false;
+    await this.states.save({
+      user_id: conversation.phone,
+      conversation_id: conversation._id,
+      flow_key: state?.flow_key ?? null,
+      current_message_key: currentKey,
+      variables: state?.variables ?? {},
+      status: 'closed',
+    });
+    this.log.log(`Flujo finalizado para ${conversation.phone}: pidió asesor en "${currentKey}"`);
+    return true;
   }
 
   private async start(flow: FlowDoc, conversation: ConversationSummary, history: MessageDoc[]): Promise<BotResult> {
@@ -275,6 +303,11 @@ export class BotService {
     const doc = await this.mongo.conversations.findOne({ _id: conversation._id }, { projection: { messages: { $slice: -200 } } });
     return [...(doc?.messages ?? [])].sort((a, b) => a.timestamp - b.timestamp);
   }
+}
+
+/** El cliente escribió la palabra "asesor" (o "asesora", "asesores"), sin importar tildes ni mayúsculas. */
+export function mentionsAdvisor(content: string): boolean {
+  return /\basesor(a|es|as)?\b/.test(normalizeText(content));
 }
 
 function lastBotMessageKey(history: MessageDoc[]): string | null {

@@ -52,6 +52,7 @@ export interface AppConfig {
     ticket_origin_id: number | null;
   };
   campaigns: { tick_ms: number; batch_size: number; worker_enabled: boolean };
+  notifications: { url: string; conversation_groups: string[] };
 }
 
 export function readConfig(): AppConfig {
@@ -97,6 +98,13 @@ export function readConfig(): AppConfig {
       tick_ms: int('CAMPAIGN_TICK_MS', 60000),
       batch_size: int('CAMPAIGN_BATCH_SIZE', 50),
       worker_enabled: bool('CAMPAIGN_WORKER_ENABLED', true),
+    },
+    notifications: {
+      url: url('MS_NOTIFICATIONS_URL', ''),
+      conversation_groups: text('NOTIFY_CONVERSATION_GROUPS', 'soporte,ventas')
+        .split(',')
+        .map((group) => group.trim())
+        .filter(Boolean),
     },
   };
 }
