@@ -17,6 +17,7 @@ import {
   nodeType,
   NODE_TYPES,
   normalizeGraph,
+  textContinueKey,
 } from '../flows/flow-graph';
 import { buildReplyButtons, MetaClient } from '../integrations/meta.client';
 import { AUTO_MESSAGE_KEYS } from './auto-message-keys';
@@ -39,11 +40,13 @@ const GENERAL_ERROR = 'Ocurrió un error al procesar tu solicitud. Un asesor te 
 const CHAIN_DELAY_MS = 600;
 
 interface Transition {
-  via: 'button' | 'condition';
+  via: 'button' | 'condition' | 'text';
   target_message_key: string;
   action_id?: string;
   condition_type?: string | null;
   passed?: boolean;
+  /** Clave del dato que escribió el cliente antes de pasar al siguiente mensaje. */
+  input_key?: string | null;
 }
 
 export interface BotResult {
@@ -97,26 +100,17 @@ export class BotService {
       return { handled: true, step: AUTO_MESSAGE_KEYS.ABSENCE, steps: [AUTO_MESSAGE_KEYS.ABSENCE] };
     }
 
-    // Arranque: el primer flujo activo cuyo regex coincide (los distintos al principal van primero).
-    if (!action_id && open) {
-      for (const flow of await this.flows.activeFlows()) {
-        if (flow.graph && matchesRegexKey(content, flow.regex_key)) {
-          return this.start(flow, conversation, history);
-        }
-      }
-    }
-
     const flow = await this.flowFor(state);
-    if (!flow?.graph) return { handled: false, steps: [] };
-
     const inFlow =
-      Boolean(state?.current_message_key && (state.status === 'active' || state.status === 'waiting_agent')) ||
-      Boolean(lastBotKey && lastBotKey !== AUTO_MESSAGE_KEYS.ABSENCE);
+      Boolean(flow?.graph) &&
+      (Boolean(state?.current_message_key && (state.status === 'active' || state.status === 'waiting_agent')) ||
+        Boolean(lastBotKey && lastBotKey !== AUTO_MESSAGE_KEYS.ABSENCE));
     // Si quedó atascado en un error_* sin salida automática, se evalúa desde el siguiente mensaje del grafo.
-    const recovery = lastBotKey?.startsWith('error_') ? autoContinueChain(flow.graph, lastBotKey)[0] ?? null : null;
-    const current = recovery || lastBotKey || flow.entry_message_key;
+    const recovery = flow?.graph && lastBotKey?.startsWith('error_') ? autoContinueChain(flow.graph, lastBotKey)[0] ?? null : null;
+    const current = recovery || lastBotKey || flow?.entry_message_key || '';
 
-    if (inFlow && (lastBotKey || action_id)) {
+    // Primero se sigue el paso en curso (el problema de soporte no debe reabrir el menú).
+    if (flow?.graph && inFlow && (lastBotKey || action_id)) {
       const transition = resolveTransition(flow.graph, current, content, action_id);
       if (transition) return this.apply(flow, transition, content, conversation, state);
 
@@ -144,6 +138,15 @@ export class BotService {
           conversation,
           state,
         );
+      }
+    }
+
+    // Arranque: el primer flujo activo cuyo regex coincide (los distintos al principal van primero).
+    if (!action_id && open) {
+      for (const candidate of await this.flows.activeFlows()) {
+        if (candidate.graph && matchesRegexKey(content, candidate.regex_key)) {
+          return this.start(candidate, conversation, history);
+        }
       }
     }
     return { handled: false, steps: [] };
@@ -277,6 +280,14 @@ export class BotService {
   }
 }
 
+function firstText(...values: unknown[]): string | null {
+  for (const value of values) {
+    const text = String(value ?? '').trim();
+    if (text) return text;
+  }
+  return null;
+}
+
 function lastBotMessageKey(history: MessageDoc[]): string | null {
   for (let index = history.length - 1; index >= 0; index -= 1) {
     const message = history[index];
@@ -332,7 +343,12 @@ export function resolveTransition(graph: FlowGraph, currentKey: string, content:
     if (target) return { via: 'button', target_message_key: target, action_id: actionId };
   }
   const condition = conditionAfter(graph, node.id);
-  if (!condition?.condition_type) return null;
+  if (!condition?.condition_type) {
+    const next = content.trim() ? textContinueKey(graph, node.id) : null;
+    if (!next) return null;
+    const inputKey = firstText(node.data?.input_key, node.data?.inputKey);
+    return { via: 'text', target_message_key: next, input_key: inputKey };
+  }
   const passed = evaluateCondition(condition.condition_type, content);
   const handle = passed ? 'si' : 'no';
   const outgoing = edgesFrom(graph, condition.node_id);
@@ -352,9 +368,14 @@ export function transitionVariables(transition: Transition, content: string, cur
       variables.plan = planLabel(plan);
     }
   }
-  if (transition.via === 'condition' && condition === 'identification_valid') {
+  if (transition.via === 'condition' && (condition === 'identification_valid' || condition === 'identification_digits')) {
     const identification = extractIdentification(content);
     if (identification) variables.identification = identification;
+  }
+  if (transition.via === 'text' && text) {
+    variables.problema = text;
+    variables.problem = text;
+    if (transition.input_key) variables[transition.input_key] = text;
   }
   if (text && (currentKey === AUTO_MESSAGE_KEYS.REQUEST_PLAN_ADDRESS || transition.target_message_key === AUTO_MESSAGE_KEYS.COVERAGE_ADVISOR_CONTACT)) {
     variables.address = text;

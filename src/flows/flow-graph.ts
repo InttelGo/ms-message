@@ -313,6 +313,26 @@ export function autoContinueKey(graph: FlowGraph, automessageNodeId: string): st
   return targets.length === 1 ? targets[0] : null;
 }
 
+/**
+ * Siguiente automessage unido directo (sin botón ni condición). El cliente escribe y después se envía ese
+ * mensaje: bienvenida de soporte → problema → solicitud de cédula.
+ */
+export function textContinueKey(graph: FlowGraph, automessageNodeId: string): string | null {
+  const { byId, bySource } = indexOf(graph);
+  const source = byId.get(automessageNodeId);
+  if (!source || nodeType(source) !== NODE_TYPES.AUTOMESSAGE) return null;
+  if (conditionAfter(graph, automessageNodeId)) return null;
+  const targets: string[] = [];
+  for (const edge of bySource.get(automessageNodeId) ?? []) {
+    if (edgeActionId(edge)) continue;
+    const target = byId.get(edge.target);
+    if (!target || nodeType(target) !== NODE_TYPES.AUTOMESSAGE) continue;
+    const key = nodeMessageKey(target);
+    if (key) targets.push(key);
+  }
+  return targets.length === 1 ? targets[0] : null;
+}
+
 export interface GraphValidation {
   valid: boolean;
   errors: string[];

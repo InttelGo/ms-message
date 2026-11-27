@@ -24,6 +24,9 @@ export const isOnlyIdentification = (content: unknown): boolean => {
   return Boolean(trimmed) && /^[\d.\s-]+$/.test(trimmed) && extractIdentification(trimmed) !== null;
 };
 
+/** Cédula escrita solo con dígitos, como pide el mensaje de validación. */
+export const isIdentificationDigits = (content: unknown): boolean => /^\d{6,12}$/.test(String(content ?? '').trim());
+
 export const isOnlyNumber = (content: unknown): boolean => /^\d+$/.test(String(content ?? '').trim());
 
 /** Número de plan del 1 al 10. */
@@ -52,6 +55,8 @@ const CONDITION_ALIASES: Record<string, string> = {
   cedula_valida: 'identification_valid',
   cedula_valido: 'identification_valid',
   cedula_valid: 'identification_valid',
+  validar_cedula: 'identification_digits',
+  es_numero: 'identification_digits',
 };
 
 export const normalizeConditionType = (type: string | null | undefined): string | null => {
@@ -62,6 +67,7 @@ export const normalizeConditionType = (type: string | null | undefined): string 
 
 const CONDITIONS: Record<string, (content: string) => boolean> = {
   identification_valid: (content) => isOnlyIdentification(content),
+  identification_digits: (content) => isIdentificationDigits(content),
   valid_number: (content) => isOnlyNumber(content),
   plan_number_1_10: (content) => extractPlanNumber(content) !== null,
 };

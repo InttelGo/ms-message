@@ -21,7 +21,7 @@ const COLUMNS = {
   entry_message_key: { type: 'string' as const },
   regex_key: { type: 'string' as const },
 };
-const PAGE = { sortable: ['id', 'key', 'name', 'active', 'create_at', 'update_at'], default_sort: 'name', default_order: 'asc' as const };
+const PAGE = { sortable: ['id', 'key', 'name', 'active', 'entry_message_key', 'regex_key', 'create_at', 'update_at'], default_sort: 'name', default_order: 'asc' as const };
 const ALIVE: Filter<FlowDoc> = { delete_at: null };
 
 export interface FlowSaveResult {

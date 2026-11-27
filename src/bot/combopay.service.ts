@@ -1,7 +1,8 @@
 import { Inject, Injectable } from '@nestjs/common';
 import ExcelJS from 'exceljs';
-import { readdir, stat } from 'node:fs/promises';
+import { mkdir, readdir, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { BadRequest } from '../common/exceptions';
 import { APP_CONFIG, AppConfig } from '../config/env';
 
 export interface Invoice {
@@ -52,6 +53,31 @@ export class ComboPayService {
   /** Lo que se le envía al cliente sale solo del archivo: el número de cada factura. */
   paymentLinks(invoices: Invoice[]): string[] {
     return invoices.map((invoice) => invoice.invoice_number);
+  }
+
+  /** Reemplaza el listado de facturas. El bot usa el .xlsx más reciente del directorio. */
+  async store(file: Express.Multer.File | undefined): Promise<{ message: string; file: string }> {
+    if (!file?.buffer?.length) throw new BadRequest('Selecciona un archivo Excel');
+    const name = (file.originalname || '').toLowerCase();
+    if (!name.endsWith('.xlsx')) throw new BadRequest('El archivo debe ser .xlsx');
+    const workbook = new ExcelJS.Workbook();
+    try {
+      await workbook.xlsx.load(file.buffer as unknown as ExcelJS.Buffer);
+    } catch {
+      throw new BadRequest('No se pudo leer el Excel');
+    }
+    const sheet = workbook.worksheets[0];
+    const headers = new Set<string>();
+    sheet?.getRow(1).eachCell((cell) => headers.add(cellText(cell.value).trim().toUpperCase()));
+    if (!headers.has(HEADERS.identification) || !headers.has(HEADERS.invoice_number)) {
+      throw new BadRequest(`El Excel debe tener las columnas ${HEADERS.identification} y ${HEADERS.invoice_number}`);
+    }
+    const directory = resolve(process.cwd(), this.config.chat.combopay_directory);
+    const stored = `combopay-${Date.now()}.xlsx`;
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, stored), file.buffer);
+    this.cache = null;
+    return { message: 'Archivo de ComboPay actualizado', file: stored };
   }
 
   private async index(): Promise<Map<string, Invoice[]>> {
