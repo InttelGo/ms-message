@@ -83,7 +83,7 @@ export class BotService {
     private readonly combopay: ComboPayService,
     private readonly meta: MetaClient,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
-  ) { }
+  ) {}
 
   get enabled(): boolean {
     return this.config.chat.bot_enabled && this.meta.configured;
@@ -106,20 +106,10 @@ export class BotService {
     }
     if (advisorClosed) return { handled: true, steps: [], via: 'advisor' };
 
-    // Arranque: el primer flujo activo cuyo regex coincide (los distintos al principal van primero).
-    if (!action_id && open) {
-      for (const flow of await this.flows.activeFlows()) {
-        if (flow.graph && matchesRegexKey(content, flow.regex_key)) {
-          return this.start(flow, conversation, history);
-        }
-      }
-    }
-
     const flow = await this.flowFor(state);
-    if (!flow?.graph) return { handled: false, steps: [] };
-
     // Un flujo cerrado (el cliente pidió asesor) no sigue avanzando aunque el historial tenga mensajes del bot.
     const inFlow =
+      Boolean(flow?.graph) &&
       state?.status !== 'closed' &&
       (Boolean(state?.current_message_key && (state.status === 'active' || state.status === 'waiting_agent')) ||
         Boolean(lastBotKey && lastBotKey !== AUTO_MESSAGE_KEYS.ABSENCE));
@@ -316,6 +306,14 @@ export class BotService {
     const doc = await this.mongo.conversations.findOne({ _id: conversation._id }, { projection: { messages: { $slice: -200 } } });
     return [...(doc?.messages ?? [])].sort((a, b) => a.timestamp - b.timestamp);
   }
+}
+
+function firstText(...values: unknown[]): string | null {
+  for (const value of values) {
+    const text = String(value ?? '').trim();
+    if (text) return text;
+  }
+  return null;
 }
 
 /** El cliente escribió la palabra "asesor" (o "asesora", "asesores"), sin importar tildes ni mayúsculas. */
