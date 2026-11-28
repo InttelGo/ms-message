@@ -27,8 +27,8 @@ const PAGE = { sortable: ['id', 'name', 'key', 'position', 'create_at', 'update_
 const ALIVE: Filter<ProductDoc> = { delete_at: null };
 const BY_POSITION = { position: 1, name: 1, _id: 1 } as const;
 
-/** Producto que se crea con META_NUMBER_ID la primera vez, para no perder las conversaciones que ya existen. */
-const BOOTSTRAP_PRODUCT = { key: 'ventas', name: 'Ventas', position: 1 };
+/** Línea principal: se crea con META_NUMBER_ID la primera vez y recibe las conversaciones que ya existen. */
+const BOOTSTRAP_PRODUCT = { key: 'principal', name: 'Principal', position: 1 };
 
 export type ProductSummary = Pick<ProductDoc, '_id' | 'key' | 'name' | 'phone_number_id' | 'display_phone_number' | 'is_default'>;
 

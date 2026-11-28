@@ -81,7 +81,7 @@ function stub(req: IncomingMessage, res: ServerResponse, raw: string): void {
     return json(200, {
       id,
       display_phone_number: id === '456' ? '+57 300 000 0456' : '+57 300 000 0123',
-      verified_name: id === '456' ? 'Inttelgo Soporte' : 'Inttelgo Ventas',
+      verified_name: id === '456' ? 'Inttelgo Soporte' : 'Inttelgo',
       quality_rating: 'GREEN',
       status: id === '456' && !registered456 ? 'PENDING' : 'CONNECTED',
       code_verification_status: 'VERIFIED',
@@ -504,12 +504,12 @@ describe('ms-message (e2e)', () => {
 
   it('crea el producto principal con META_NUMBER_ID y le asigna las conversaciones', async () => {
     const products = await request(app.getHttpServer()).get('/api/v1/message/products/select').expect(200);
-    expect(products.body.data.items).toEqual([expect.objectContaining({ key: 'ventas', is_default: true })]);
-    const salesId = products.body.data.items[0].value;
+    expect(products.body.data.items).toEqual([expect.objectContaining({ key: 'principal', is_default: true })]);
+    const mainId = products.body.data.items[0].value;
     const detail = await request(app.getHttpServer()).get(`/api/v1/message/conversations/${conversationId}`).expect(200);
-    expect(detail.body.data).toMatchObject({ product_id: salesId, product: { key: 'ventas' } });
+    expect(detail.body.data).toMatchObject({ product_id: mainId, product: { key: 'principal' } });
     const state = await mongo.db(DATABASE).collection('flow_user_states').findOne({ user_id: WA_ID });
-    expect(state?._id).toBe(`${WA_ID}:${salesId}`);
+    expect(state?._id).toBe(`${WA_ID}:${mainId}`);
   });
 
   it('registra el número de soporte, separa sus conversaciones y responde por ese número', async () => {
@@ -560,7 +560,7 @@ describe('ms-message (e2e)', () => {
     expect(supportConversation.id).not.toBe(conversationId);
 
     const unread = await request(app.getHttpServer()).get('/api/v1/message/products/unread').expect(200);
-    expect(unread.body.data.map((item: any) => [item.key, item.unread_chats])).toEqual([['ventas', expect.any(Number)], ['soporte', 1]]);
+    expect(unread.body.data.map((item: any) => [item.key, item.unread_chats])).toEqual([['principal', expect.any(Number)], ['soporte', 1]]);
 
     await request(app.getHttpServer())
       .post(`/api/v1/message/conversations/${supportConversation.id}/messages`)
@@ -577,7 +577,7 @@ describe('ms-message (e2e)', () => {
       .send({ is_default: true, bot_enabled: true });
     expect(disableDefault.status).toBe(200);
     const select = await request(app.getHttpServer()).get('/api/v1/message/products/select').expect(200);
-    expect(select.body.data.items.map((item: any) => [item.key, item.is_default])).toEqual([['ventas', false], ['soporte', true]]);
+    expect(select.body.data.items.map((item: any) => [item.key, item.is_default])).toEqual([['principal', false], ['soporte', true]]);
   });
 
   it('responde los errores con el sobre estándar', async () => {

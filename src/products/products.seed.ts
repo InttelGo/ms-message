@@ -12,13 +12,16 @@ export interface ProductSeed {
   bot_enabled: boolean;
 }
 
-/** Números de la empresa además del principal (Ventas, que sale de META_NUMBER_ID). Sin número no se siembran. */
+/**
+ * Números de la empresa además de la línea principal (que sale de META_NUMBER_ID). Sin número no se siembran.
+ * Soporte es el número de respaldo: lo conservan los clientes que aún escriben ahí; sus conversaciones no se mueven.
+ */
 export function productSeeds(config: AppConfig): ProductSeed[] {
   const seeds: ProductSeed[] = [
     {
       key: 'soporte',
       name: 'Soporte',
-      description: 'Número de soporte técnico',
+      description: 'Número de respaldo (clientes que aún escriben a soporte)',
       position: 2,
       phone_number_id: config.meta.support_number_id,
       area_id: '665f00000000000000000003',

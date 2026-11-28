@@ -384,7 +384,7 @@ Ruta base: `/api/v1/message/flow-user-states`. `GET /{user_id}`, `PUT /{user_id}
 
 Ruta base: `/api/v1/message/products`. Cada producto es un número de WhatsApp de la empresa (Ventas, Soporte…): sus conversaciones van aparte, el App las muestra en un tab y las respuestas (asesor, bot, confirmaciones de lectura, archivos) salen por ese número. El webhook elige el producto por `metadata.phone_number_id`; un número que no esté en ningún producto cae en el principal. Todos usan `META_TOKEN`.
 
-Al arrancar sin productos, si existe `META_NUMBER_ID` se crea el producto principal `ventas` con ese número, y las conversaciones y estados del bot sin producto quedan en el principal. Con `APP_SEED=true` también se siembran los productos de `src/products/products.seed.ts` que no existan (por `key` o `phone_number_id`): hoy `soporte` con `META_SUPPORT_NUMBER_ID`, posición 2 y área Soporte. Al crearlo se sincroniza con Meta; lo que ya existe no se toca.
+Al arrancar sin productos, si existe `META_NUMBER_ID` se crea el producto `principal` (la línea principal) con ese número, y las conversaciones y estados del bot sin producto quedan en él. Con `APP_SEED=true` también se siembran los productos de `src/products/products.seed.ts` que no existan (por `key` o `phone_number_id`): hoy `soporte`, el número de respaldo para los clientes que aún escriben ahí, con `META_SUPPORT_NUMBER_ID`, posición 2 y área Soporte. Las conversaciones no se pasan de un producto a otro. Al crearlo se sincroniza con Meta; lo que ya existe no se toca.
 
 | Método | Ruta | Campos | Respuesta |
 | --- | --- | --- | --- |
@@ -504,23 +504,6 @@ La presencia y "escribiendo" viven en memoria: con varias réplicas de ms-messag
 Campos: `idCliente` → `phone`, `nombreCliente` → `name`, `area` → `area_id`, `mensajes` → `messages`, `messageId` → `message_id`, `isRead` → `is_read`, `timestand` → `timestamp` (ahora en milisegundos UTC), `sender.isClient` → `sender.is_client`, `documentUrl` → `document_url`, `fileName` → `file_name`, `botKey` → `bot_key`, `actionId` → `action_id`, `redireccion` → `redirection`, tipo `redireccionamiento` → `redirection`, `entryMessageKey` → `entry_message_key`, `regexKey` → `regex_key`, `flowKey` → `flow_key`, `conversationId` → `conversation_id`, `total_send` → `total_sent`, `dafault_value` → `default_value`.
 
 Eventos: `nuevaConversacion` → `conversation:created`, `nuevoMensaje` → `message:created`, `mensajeLeido` → `message:read`, `redireccionamiento` → `conversation:redirected`.
-
-## Separar los mensajes de soporte que llegaron antes de los productos
-
-Antes de los productos había una conversación por teléfono y no se guardaba a qué número escribía el cliente. Desde que el número de soporte se registró en la Cloud API (los webhooks se suscriben por WABA), sus mensajes llegaron mezclados con los de ventas. Al desplegar, todo queda en el principal (Ventas), que es por donde llegó lo anterior. Solo la ventana entre el registro del número y el despliegue es ambigua.
-
-`scripts/split-support-conversations.mjs` se corre **después de desplegar** (con el producto `soporte` ya sembrado) y no escribe nada sin `--apply`:
-
-```bash
-# 1. Candidatas: conversaciones del principal con mensajes del cliente en la ventana
-node scripts/split-support-conversations.mjs --uri "$MONGO_URL" --since 2026-11-28T08:00:00-05:00 [--until <fecha>]
-
-# 2. Simular y luego aplicar con los teléfonos que sí escribieron a soporte (--file: uno por línea)
-node scripts/split-support-conversations.mjs --uri "$MONGO_URL" --since 2026-11-28T08:00:00-05:00 --phones 573001112233,573104445566
-node scripts/split-support-conversations.mjs --uri "$MONGO_URL" --since 2026-11-28T08:00:00-05:00 --phones 573001112233,573104445566 --apply
-```
-
-De esos teléfonos mueve los mensajes de la ventana (los del cliente y las respuestas) a su conversación de Soporte, que crea si no existe, y recalcula los no leídos y el último mensaje de las dos. Si la de ventas queda vacía, la elimina. Se puede repetir: no duplica mensajes (deduplica por `message_id`). `--to` cambia el producto destino y `--db` la base (`ms-message` por defecto).
 
 ## Migrar las conversaciones del monolito
 
