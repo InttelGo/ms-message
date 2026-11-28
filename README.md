@@ -505,6 +505,23 @@ Campos: `idCliente` → `phone`, `nombreCliente` → `name`, `area` → `area_id
 
 Eventos: `nuevaConversacion` → `conversation:created`, `nuevoMensaje` → `message:created`, `mensajeLeido` → `message:read`, `redireccionamiento` → `conversation:redirected`.
 
+## Separar los mensajes de soporte que llegaron antes de los productos
+
+Antes de los productos había una conversación por teléfono y no se guardaba a qué número escribía el cliente. Desde que el número de soporte se registró en la Cloud API (los webhooks se suscriben por WABA), sus mensajes llegaron mezclados con los de ventas. Al desplegar, todo queda en el principal (Ventas), que es por donde llegó lo anterior. Solo la ventana entre el registro del número y el despliegue es ambigua.
+
+`scripts/split-support-conversations.mjs` se corre **después de desplegar** (con el producto `soporte` ya sembrado) y no escribe nada sin `--apply`:
+
+```bash
+# 1. Candidatas: conversaciones del principal con mensajes del cliente en la ventana
+node scripts/split-support-conversations.mjs --uri "$MONGO_URL" --since 2026-11-28T08:00:00-05:00 [--until <fecha>]
+
+# 2. Simular y luego aplicar con los teléfonos que sí escribieron a soporte (--file: uno por línea)
+node scripts/split-support-conversations.mjs --uri "$MONGO_URL" --since 2026-11-28T08:00:00-05:00 --phones 573001112233,573104445566
+node scripts/split-support-conversations.mjs --uri "$MONGO_URL" --since 2026-11-28T08:00:00-05:00 --phones 573001112233,573104445566 --apply
+```
+
+De esos teléfonos mueve los mensajes de la ventana (los del cliente y las respuestas) a su conversación de Soporte, que crea si no existe, y recalcula los no leídos y el último mensaje de las dos. Si la de ventas queda vacía, la elimina. Se puede repetir: no duplica mensajes (deduplica por `message_id`). `--to` cambia el producto destino y `--db` la base (`ms-message` por defecto).
+
 ## Migrar las conversaciones del monolito
 
 `scripts/normalize-conversations.mjs` lee el export de la colección `conversation` de backend_pipelines y genera un JSON con el formato de ms-message (`ConversationDoc` en `src/database/documents.ts`). No hay que decirle qué campos normalizar: convierte cada conversación completa, con todos sus mensajes.
