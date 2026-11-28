@@ -24,7 +24,8 @@ export function productSeeds(config: AppConfig): ProductSeed[] {
       description: 'Número de respaldo (clientes que aún escriben a soporte)',
       position: 2,
       phone_number_id: config.meta.support_number_id,
-      area_id: '665f00000000000000000003',
+      // Las conversaciones nuevas del número de respaldo entran en General, no en el área Soporte.
+      area_id: '665f00000000000000000001',
       bot_enabled: true,
     },
   ];

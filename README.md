@@ -384,7 +384,7 @@ Ruta base: `/api/v1/message/flow-user-states`. `GET /{user_id}`, `PUT /{user_id}
 
 Ruta base: `/api/v1/message/products`. Cada producto es un número de WhatsApp de la empresa (Ventas, Soporte…): sus conversaciones van aparte, el App las muestra en un tab y las respuestas (asesor, bot, confirmaciones de lectura, archivos) salen por ese número. El webhook elige el producto por `metadata.phone_number_id`; un número que no esté en ningún producto cae en el principal. Todos usan `META_TOKEN`.
 
-Al arrancar sin productos, si existe `META_NUMBER_ID` se crea el producto `principal` (la línea principal) con ese número, y las conversaciones y estados del bot sin producto quedan en él. Con `APP_SEED=true` también se siembran los productos de `src/products/products.seed.ts` que no existan (por `key` o `phone_number_id`): hoy `soporte`, el número de respaldo para los clientes que aún escriben ahí, con `META_SUPPORT_NUMBER_ID`, posición 2 y área Soporte. Las conversaciones no se pasan de un producto a otro. Al crearlo se sincroniza con Meta; lo que ya existe no se toca.
+Al arrancar sin productos, si existe `META_NUMBER_ID` se crea el producto `principal` (la línea principal) con ese número, y las conversaciones y estados del bot sin producto quedan en él. Con `APP_SEED=true` también se siembran los productos de `src/products/products.seed.ts` que no existan (por `key` o `phone_number_id`): hoy `soporte`, el número de respaldo para los clientes que aún escriben ahí, con `META_SUPPORT_NUMBER_ID`, posición 2 y área General. Las conversaciones no se pasan de un producto a otro. Al crearlo se sincroniza con Meta; lo que ya existe no se toca.
 
 | Método | Ruta | Campos | Respuesta |
 | --- | --- | --- | --- |
