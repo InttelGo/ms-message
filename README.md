@@ -83,12 +83,13 @@ npm test
 | --- | --- |
 | `areas` | `name`, `key` (único), auditoría |
 | `auto_messages` | `key` (único), `title`, `icon`, `content`, `actions` (botones sincronizados desde el flujo), auditoría |
-| `conversation` | `phone` (único), `service_id`, `service_ids`, `name`, `area_id`, `pinned`, `bot_state`, `unread_count`, `last_message`, `last_message_at`, `messages[]`, `create_at`, `update_at` |
+| `products` | `key` (único), `name`, `description`, `position` (orden del tab), `phone_number_id` (único, id del número en Meta), `waba_id`, `display_phone_number`, `verified_name`, `quality_rating`, `meta_status`, `name_status`, `code_verification_status`, `registered`, `registered_at`, `webhook_subscribed`, `subscribed_at`, `synced_at`, `last_error`, `bot_enabled`, `flow_key`, `area_id`, `is_default`, `active`, auditoría |
+| `conversation` | `phone` + `product_id` (únicos juntos: una conversación por cliente y producto), `service_id`, `service_ids`, `name`, `area_id`, `pinned`, `bot_state`, `unread_count`, `last_message`, `last_message_at`, `messages[]`, `create_at`, `update_at` |
 | `conversation.messages[]` | `message_id`, `content`, `type` (`text`, `image`, `document`, `video`, `audio`, `sticker`, `location`, `redirection`, `template`), `is_read`, `status`, `timestamp` (epoch ms), `sender { id, name, is_client }`, `redirection { area }`, `document_url` (id del archivo en Meta), `file_name`, `mime_type`, `location`, `bot_key`, `action_id`, `actions`, `campaign_id`, `reply_to`, `error` |
 | `conversation_flows` | `key` (único), `name`, `description`, `active`, `entry_message_key`, `regex_key`, `graph { nodes, edges, viewport }`, auditoría |
-| `flow_user_states` | `_id` = `user_id` (wa_id), `flow_key`, `current_message_key`, `variables`, `status` (`active`, `waiting_agent`, `closed`), `conversation_id`, `last_interaction_at` |
+| `flow_user_states` | `_id` = `wa_id:product_id`, `user_id` (wa_id), `product_id`, `flow_key`, `current_message_key`, `variables`, `status` (`active`, `waiting_agent`, `closed`), `conversation_id`, `last_interaction_at` |
 | `map_node_statuses` | `description`, `color`, auditoría |
-| `campaigns` | `name`, `description`, `status`, `program_at`, `header_media_url`, `daily_shipping_rate`, `template_id`, `category_ids`, `total_recipients`, `total_sent`, `total_received`, `total_read`, `total_failed`, `init_at`, `end_at`, auditoría |
+| `campaigns` | `name`, `description`, `status`, `program_at`, `header_media_url`, `daily_shipping_rate`, `template_id`, `product_id` (número que envía; vacío: el principal), `category_ids`, `total_recipients`, `total_sent`, `total_received`, `total_read`, `total_failed`, `init_at`, `end_at`, auditoría |
 | `campaign_templates` | `meta_template_id`, `name`, `language`, `category`, `status`, `rejection_reason`, `header_type`, `header_text`, `body_text`, `footer_text`, `buttons`, `variable_ids`, auditoría |
 | `campaign_variables` | `component`, `name`, `position`, `origin_type`, `origin_field`, `default_value`, `description`, auditoría |
 | `campaign_categories` | `name`, `description`, `service_ids`, `phones`, `filters` (filtros de ms-service), auditoría |
@@ -333,7 +334,7 @@ Ruta base: `/api/v1/message/areas`.
 | --- | --- | --- | --- |
 | `GET` | `/` | paginación (`name` `asc`) | página de áreas |
 | `GET` | `/select` | — | `{ items: [{ value, label, key }] }` |
-| `GET` | `/unread` | — | áreas con `unread_chats` (conversaciones con mensajes sin leer) |
+| `GET` | `/unread` | `product_id` (opcional) | áreas con `unread_chats` (conversaciones con mensajes sin leer, solo del producto si viene) |
 | `POST` | `/search` | paginación + `filters` (`id`, `name`, `key`, auditoría) | página |
 | `GET` | `/{id}` | — | área |
 | `POST` | `/` | `name` (2–100, **obligatorio**), `key` (minúsculas, `_`, `-`; por defecto sale del nombre; única) | `201` área |
@@ -377,7 +378,33 @@ Body: `key` (**obligatorio** al crear, único), `name`, `description`, `active` 
 
 ### Estado del cliente en el flujo — `FlowUserStatesController`
 
-Ruta base: `/api/v1/message/flow-user-states`. `GET /{user_id}`, `PUT /{user_id}` (`flow_key`, `current_message_key` **obligatorio**, `variables`, `status`, `conversation_id`), `DELETE /{user_id}`. `user_id` es el `wa_id`.
+Ruta base: `/api/v1/message/flow-user-states`. `GET /{user_id}`, `PUT /{user_id}` (`flow_key`, `current_message_key` **obligatorio**, `variables`, `status`, `conversation_id`), `DELETE /{user_id}`. `user_id` es el `wa_id`; `?product_id=` elige el número (sin él, el producto principal).
+
+### Productos — `ProductsController`
+
+Ruta base: `/api/v1/message/products`. Cada producto es un número de WhatsApp de la empresa (Ventas, Soporte…): sus conversaciones van aparte, el App las muestra en un tab y las respuestas (asesor, bot, confirmaciones de lectura, archivos) salen por ese número. El webhook elige el producto por `metadata.phone_number_id`; un número que no esté en ningún producto cae en el principal. Todos usan `META_TOKEN`.
+
+Al arrancar sin productos, si existe `META_NUMBER_ID` se crea el producto principal `ventas` con ese número, y las conversaciones y estados del bot sin producto quedan en el principal. Con `APP_SEED=true` también se siembran los productos de `src/products/products.seed.ts` que no existan (por `key` o `phone_number_id`): hoy `soporte` con `META_SUPPORT_NUMBER_ID`, posición 2 y área Soporte. Al crearlo se sincroniza con Meta; lo que ya existe no se toca.
+
+| Método | Ruta | Campos | Respuesta |
+| --- | --- | --- | --- |
+| `GET` | `/` | paginación (`position` `asc`) | página de productos |
+| `POST` | `/search` | paginación + `filters` (`name`, `key`, `phone_number_id`, `display_phone_number`, `active`, `bot_enabled`, auditoría) | página |
+| `GET` | `/select` | — | activos: `{ items: [{ value, label, key, display_phone_number, is_default }] }` |
+| `GET` | `/unread` | — | activos con `unread_chats` (para los tabs del chat) |
+| `GET` | `/meta/phone-numbers` | `waba_id` (opcional) | números de la WABA en Meta, con `product_id` si ya están en un producto |
+| `GET` | `/{id}` | — | producto |
+| `POST` | `/` | `name` (**obligatorio**), `key`, `description`, `phone_number_id` (**obligatorio**, único), `waba_id`, `position`, `bot_enabled` (por defecto `false`), `flow_key` (único flujo que arranca en ese número), `area_id` (área de las conversaciones nuevas), `is_default`, `active` | `201` producto, ya sincronizado con Meta (si Meta falla queda en `last_error`) |
+| `PUT` | `/{id}` | los mismos | producto. `409` al desmarcar o desactivar el principal |
+| `DELETE` | `/{id}` | — | `{ message }`. `409` si es el principal o tiene conversaciones |
+| `POST` | `/{id}/sync` | — | trae de Meta teléfono, nombre verificado, calidad, estado y si la app está suscrita |
+| `POST` | `/{id}/request-code` | `method` (`SMS` \| `VOICE`), `language` | pide a Meta el código de verificación del número |
+| `POST` | `/{id}/verify-code` | `code` (6 dígitos) | producto |
+| `POST` | `/{id}/register` | `pin` (6 dígitos, verificación en dos pasos; no se guarda) | registra el número en la Cloud API y suscribe la app a los webhooks de la WABA |
+| `POST` | `/{id}/deregister` | — | producto |
+| `POST` | `/{id}/subscribe` | — | suscribe la app a los webhooks de la WABA del número |
+
+Conversaciones: `GET /conversations` y `GET /conversations/status` aceptan `product_id`; el detalle trae `product { id, key, name, display_phone_number }`. Los eventos `message:read` llevan `product_id`. Campañas: `product_id` al crear o editar en borrador.
 
 ---
 

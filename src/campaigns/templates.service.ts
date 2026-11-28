@@ -7,6 +7,7 @@ import { AUDIT_COLUMNS, buildFilter, SearchFilter } from '../common/search';
 import type { CampaignTemplateDoc, CampaignVariableDoc, TemplateButton } from '../database/documents';
 import { MongoService } from '../database/mongo.service';
 import { MetaClient } from '../integrations/meta.client';
+import { ProductsService } from '../products/products.service';
 import { UserClient } from '../integrations/user.client';
 import { CreateTemplateDto, UpdateTemplateDto } from './campaign.dto';
 import { countParameters } from './template-payload';
@@ -31,7 +32,13 @@ export class TemplatesService {
     private readonly mongo: MongoService,
     private readonly users: UserClient,
     private readonly meta: MetaClient,
+    private readonly products: ProductsService,
   ) {}
+
+  /** Las plantillas son de la WABA: META_WABA_ID o, si no está, la del producto principal. */
+  private async wabaId(): Promise<string | null> {
+    return (await this.products.defaultProduct())?.waba_id ?? null;
+  }
 
   async list(query: PageQuery, filters?: SearchFilter[]): Promise<Page<CampaignTemplateDoc>> {
     const filter = { $and: [ALIVE, buildFilter(filters, COLUMNS)] } as Filter<CampaignTemplateDoc>;
@@ -152,7 +159,7 @@ export class TemplatesService {
         })),
       });
     }
-    const result = await this.meta.createTemplate({ name: template.name, language: template.language, category: template.category, components });
+    const result = await this.meta.createTemplate({ name: template.name, language: template.language, category: template.category, components }, await this.wabaId());
     await this.mongo.campaignTemplates.updateOne(
       { _id: template._id },
       {
@@ -171,7 +178,7 @@ export class TemplatesService {
 
   /** Trae de Meta todas las plantillas de la cuenta y actualiza estado, textos y botones. */
   async sync(actorId: number): Promise<{ created: number; updated: number; total: number }> {
-    const remote = await this.meta.listTemplates();
+    const remote = await this.meta.listTemplates(await this.wabaId());
     let created = 0;
     let updated = 0;
     const now = new Date();

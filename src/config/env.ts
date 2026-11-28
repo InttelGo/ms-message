@@ -38,6 +38,7 @@ export interface AppConfig {
     graph_url: string;
     token: string;
     number_id: string;
+    support_number_id: string;
     waba_id: string;
     verify_token: string;
     app_secret: string;
@@ -81,6 +82,7 @@ export function readConfig(): AppConfig {
       graph_url: url('META_GRAPH_URL', 'https://graph.facebook.com/v21.0'),
       token: text('META_TOKEN'),
       number_id: text('META_NUMBER_ID'),
+      support_number_id: text('META_SUPPORT_NUMBER_ID'),
       waba_id: text('META_WABA_ID'),
       verify_token: text('META_VERIFY_TOKEN'),
       app_secret: text('META_APP_SECRET'),

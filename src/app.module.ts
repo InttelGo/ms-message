@@ -14,6 +14,7 @@ import { FlowsModule } from './flows/flows.module';
 import { HealthController } from './health/health.controller';
 import { IntegrationsModule } from './integrations/integrations.module';
 import { MapNodeStatusesModule } from './map-node-statuses/map-node-statuses.module';
+import { ProductsModule } from './products/products.module';
 import { RealtimeModule } from './realtime/realtime.module';
 import { WebhookModule } from './webhook/webhook.module';
 
@@ -30,6 +31,7 @@ class ConfigModule {}
     DatabaseModule,
     IntegrationsModule,
     RealtimeModule,
+    ProductsModule,
     AreasModule,
     AutoMessagesModule,
     QuickResponsesModule,

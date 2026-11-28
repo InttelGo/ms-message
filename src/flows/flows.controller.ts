@@ -56,18 +56,19 @@ export class FlowsController {
 export class FlowUserStatesController {
   constructor(private readonly states: FlowUserStatesService) {}
 
+  /** `product_id` (query) elige el número; sin él se usa el id tal cual (estados viejos o `wa_id:product_id`). */
   @Get(':user_id')
-  get(@Param('user_id') userId: string) {
-    return this.states.get(userId);
+  get(@Param('user_id') userId: string, @Query('product_id') productId?: string) {
+    return this.states.get(userId, productId);
   }
 
   @Put(':user_id')
-  upsert(@Param('user_id') userId: string, @Body() body: FlowUserStateDto) {
-    return this.states.save({ user_id: userId, ...body, flow_key: body.flow_key ?? null });
+  upsert(@Param('user_id') userId: string, @Body() body: FlowUserStateDto, @Query('product_id') productId?: string) {
+    return this.states.save({ user_id: userId, product_id: productId ?? null, ...body, flow_key: body.flow_key ?? null });
   }
 
   @Delete(':user_id')
-  clear(@Param('user_id') userId: string) {
-    return this.states.clear(userId);
+  clear(@Param('user_id') userId: string, @Query('product_id') productId?: string) {
+    return this.states.clear(userId, productId);
   }
 }

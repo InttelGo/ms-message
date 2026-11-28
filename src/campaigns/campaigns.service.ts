@@ -11,6 +11,7 @@ import type { CampaignStatus } from '../database/schemas';
 import { MongoService } from '../database/mongo.service';
 import { MetaClient } from '../integrations/meta.client';
 import { UserClient } from '../integrations/user.client';
+import { ProductsService } from '../products/products.service';
 import { SERVER_EVENTS } from '../realtime/events';
 import { RealtimeService } from '../realtime/realtime.service';
 import { AudienceService } from './audience.service';
@@ -85,6 +86,7 @@ export class CampaignsService {
     private readonly meta: MetaClient,
     private readonly conversations: ConversationsService,
     private readonly realtime: RealtimeService,
+    private readonly products: ProductsService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -117,6 +119,7 @@ export class CampaignsService {
       header_media_url: body.header_media_url?.trim() || null,
       daily_shipping_rate: body.daily_shipping_rate ?? null,
       template_id: template._id,
+      product_id: await this.requireProduct(body.product_id),
       category_ids: categoryIds,
       total_recipients: 0,
       total_sent: 0,
@@ -144,8 +147,9 @@ export class CampaignsService {
     if (body.program_at !== undefined) changes.program_at = body.program_at ? new Date(body.program_at) : null;
     if (body.daily_shipping_rate !== undefined) changes.daily_shipping_rate = body.daily_shipping_rate ?? null;
     if (body.header_media_url !== undefined) changes.header_media_url = body.header_media_url?.trim() || null;
-    if (body.template_id !== undefined || body.category_ids !== undefined) {
-      if (current.status !== 'draft') throw new Conflict('La plantilla y las categorías solo se cambian en borrador');
+    if (body.template_id !== undefined || body.category_ids !== undefined || body.product_id !== undefined) {
+      if (current.status !== 'draft') throw new Conflict('La plantilla, el número y las categorías solo se cambian en borrador');
+      if (body.product_id !== undefined) changes.product_id = await this.requireProduct(body.product_id);
       if (body.template_id !== undefined) changes.template_id = (await this.requireTemplate(body.template_id))._id;
       if (body.category_ids !== undefined) changes.category_ids = await this.requireCategories(body.category_ids);
     }
@@ -302,14 +306,15 @@ export class CampaignsService {
     const params = resolveParameters(variables, recipient, campaign.header_media_url);
     const parameters = [...(params.header ?? []), ...(params.body ?? [])];
     try {
-      const wamid = await this.meta.send({ to: recipient.phone, ...templatePayload(template, params) });
+      const product = await this.products.byId(campaign.product_id);
+      const wamid = await this.meta.send({ to: recipient.phone, ...templatePayload(template, params) }, product?.phone_number_id);
       const now = new Date();
       await this.mongo.campaignRecipients.updateOne(
         { _id: recipient._id },
         { $set: { status: 'sent', message_id: wamid, parameters, sent_at: now, error: null, update_at: now } },
       );
       await this.mongo.campaigns.updateOne({ _id: campaign._id }, { $inc: { total_sent: 1 } });
-      await this.copyToConversation(campaign, template, params, recipient.phone, wamid);
+      if (product) await this.copyToConversation(campaign, template, params, recipient.phone, wamid, product._id);
       return true;
     } catch (error) {
       const now = new Date();
@@ -323,9 +328,16 @@ export class CampaignsService {
   }
 
   /** Si el cliente ya tiene chat, la plantilla queda en la conversación para que el asesor la vea. */
-  private async copyToConversation(campaign: CampaignDoc, template: CampaignTemplateDoc, params: TemplateParameters, phone: string, wamid: string): Promise<void> {
+  private async copyToConversation(
+    campaign: CampaignDoc,
+    template: CampaignTemplateDoc,
+    params: TemplateParameters,
+    phone: string,
+    wamid: string,
+    productId: ObjectId,
+  ): Promise<void> {
     try {
-      const conversation = await this.conversations.findByPhone(phone);
+      const conversation = await this.conversations.findByPhone(phone, productId);
       if (!conversation) return;
       await this.conversations.recordOutbound(
         conversation._id,
@@ -393,6 +405,14 @@ export class CampaignsService {
     const campaign = await this.get(id);
     this.realtime.broadcast(SERVER_EVENTS.CAMPAIGN_UPDATED, { campaign });
     return campaign;
+  }
+
+  /** Producto que envía la campaña; vacío: null (se usa el principal al enviar). */
+  private async requireProduct(id: string | null | undefined): Promise<ObjectId | null> {
+    if (!id?.trim()) return null;
+    const product = await this.mongo.products.findOne({ _id: toObjectId(id, 'product_id'), delete_at: null });
+    if (!product) throw new NotFound('El producto no existe');
+    return product._id;
   }
 
   private async requireTemplate(id: string | ObjectId): Promise<CampaignTemplateDoc> {

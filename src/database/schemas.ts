@@ -4,6 +4,8 @@ export interface CollectionSchema {
   collection: string;
   validator: Record<string, unknown>;
   indexes: { keys: IndexSpecification; options: CreateIndexesOptions }[];
+  /** Índices viejos que se eliminan al arrancar (si existen). */
+  drop_indexes?: string[];
 }
 
 export const COLLECTIONS = {
@@ -19,6 +21,7 @@ export const COLLECTIONS = {
   campaign_categories: 'campaign_categories',
   campaign_recipients: 'campaign_recipients',
   quick_responses: 'quick_responses',
+  products: 'products',
 } as const;
 
 const DATE_OR_NULL = { bsonType: ['date', 'null'] };
@@ -110,6 +113,7 @@ export const conversationSchema: CollectionSchema = {
           description: 'Todos los servicios de ms-service que tienen ese teléfono',
         },
         name: { bsonType: 'string' },
+        product_id: { bsonType: ['objectId', 'null'], description: 'Producto (número de WhatsApp) por el que escribe el cliente' },
         area_id: { bsonType: 'objectId' },
         pinned: { bsonType: ['bool', 'null'] },
         bot_state: { bsonType: ['object', 'null'], description: 'Estado del semi-agente de respuestas automáticas' },
@@ -166,12 +170,15 @@ export const conversationSchema: CollectionSchema = {
     },
   },
   indexes: [
-    { keys: { phone: 1 }, options: { unique: true, name: 'uniq_conversation_phone' } },
+    // Una conversación por cliente y producto: el mismo cliente puede escribir a ventas y a soporte.
+    { keys: { phone: 1, product_id: 1 }, options: { unique: true, name: 'uniq_conversation_phone_product' } },
+    { keys: { product_id: 1, area_id: 1, pinned: -1, last_message_at: -1 }, options: { name: 'idx_conversation_product_area_order' } },
     { keys: { service_id: 1 }, options: { name: 'idx_conversation_service_id' } },
     { keys: { area_id: 1, pinned: -1, last_message_at: -1 }, options: { name: 'idx_conversation_area_order' } },
     { keys: { area_id: 1, unread_count: 1 }, options: { name: 'idx_conversation_area_unread' } },
     { keys: { 'messages.message_id': 1 }, options: { sparse: true, name: 'idx_conversation_message_id' } },
   ],
+  drop_indexes: ['uniq_conversation_phone'],
 };
 
 export const flowSchema: CollectionSchema = {
@@ -242,8 +249,9 @@ export const flowUserStateSchema: CollectionSchema = {
       bsonType: 'object',
       required: ['user_id', 'current_message_key', 'variables', 'status', 'last_interaction_at'],
       properties: {
-        _id: { bsonType: 'string', description: 'Igual a user_id' },
+        _id: { bsonType: 'string', description: 'wa_id:product_id' },
         user_id: { bsonType: 'string', minLength: 1, description: 'wa_id del cliente' },
+        product_id: { bsonType: ['objectId', 'null'] },
         flow_key: { bsonType: ['string', 'null'] },
         current_message_key: { bsonType: 'string', minLength: 1 },
         variables: { bsonType: 'object' },
@@ -298,6 +306,7 @@ export const campaignSchema: CollectionSchema = {
         header_media_url: { bsonType: ['string', 'null'] },
         daily_shipping_rate: { bsonType: ['int', 'long', 'null'], description: 'Máximo de envíos por día' },
         template_id: { bsonType: 'objectId' },
+        product_id: { bsonType: ['objectId', 'null'], description: 'Número que envía la campaña (null: el producto principal)' },
         category_ids: { bsonType: 'array', items: { bsonType: 'objectId' } },
         total_recipients: { bsonType: ['int', 'long'] },
         total_sent: { bsonType: ['int', 'long'] },
@@ -446,7 +455,51 @@ export const quickResponseSchema: CollectionSchema = {
   ],
 };
 
+export const productSchema: CollectionSchema = {
+  collection: COLLECTIONS.products,
+  validator: {
+    $jsonSchema: {
+      bsonType: 'object',
+      required: ['key', 'name', 'phone_number_id', 'bot_enabled', 'is_default', 'active', 'create_at'],
+      properties: {
+        key: { bsonType: 'string', minLength: 1, description: 'Identificador corto: ventas, soporte…' },
+        name: { bsonType: 'string', minLength: 1 },
+        description: { bsonType: ['string', 'null'] },
+        position: { bsonType: ['int', 'long', 'null'], description: 'Orden del tab en el chat' },
+        phone_number_id: { bsonType: 'string', minLength: 1, description: 'Id del número en la Cloud API de Meta' },
+        waba_id: { bsonType: ['string', 'null'], description: 'Cuenta de WhatsApp Business; null usa META_WABA_ID' },
+        display_phone_number: { bsonType: ['string', 'null'] },
+        verified_name: { bsonType: ['string', 'null'] },
+        quality_rating: { bsonType: ['string', 'null'] },
+        meta_status: { bsonType: ['string', 'null'], description: 'Estado del número en Meta (CONNECTED, PENDING…)' },
+        name_status: { bsonType: ['string', 'null'] },
+        code_verification_status: { bsonType: ['string', 'null'] },
+        registered: { bsonType: ['bool', 'null'], description: 'Número registrado en la Cloud API (POST /register)' },
+        registered_at: DATE_OR_NULL,
+        webhook_subscribed: { bsonType: ['bool', 'null'], description: 'La app de Meta está suscrita a los webhooks de la WABA' },
+        subscribed_at: DATE_OR_NULL,
+        synced_at: DATE_OR_NULL,
+        last_error: { bsonType: ['string', 'null'] },
+        bot_enabled: { bsonType: 'bool' },
+        flow_key: { bsonType: ['string', 'null'], description: 'Único flujo que arranca en este número; null: todos los activos' },
+        area_id: { bsonType: ['objectId', 'null'], description: 'Área de las conversaciones nuevas; null: DEFAULT_AREA_KEY' },
+        is_default: { bsonType: 'bool', description: 'Recibe lo que llegue de números no registrados y envía las campañas sin producto' },
+        active: { bsonType: 'bool' },
+        ...AUDIT,
+      },
+    },
+  },
+  indexes: [
+    { keys: { key: 1 }, options: { unique: true, name: 'uniq_product_key', partialFilterExpression: { delete_at: { $type: 'null' } } } },
+    {
+      keys: { phone_number_id: 1 },
+      options: { unique: true, name: 'uniq_product_phone_number_id', partialFilterExpression: { delete_at: { $type: 'null' } } },
+    },
+  ],
+};
+
 export const ALL_SCHEMAS: CollectionSchema[] = [
+  productSchema,
   areaSchema,
   autoMessageSchema,
   conversationSchema,

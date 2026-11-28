@@ -45,12 +45,13 @@ export class AreasService {
   }
 
   /** Áreas con la cantidad de conversaciones que tienen mensajes del cliente sin leer. */
-  async withUnread(): Promise<(AreaDoc & { unread_chats: number })[]> {
+  async withUnread(productId?: string): Promise<(AreaDoc & { unread_chats: number })[]> {
+    const product = productId?.trim() ? { product_id: toObjectId(productId.trim(), 'product_id') } : {};
     const [areas, counts] = await Promise.all([
       this.mongo.areas.find(ACTIVE).toArray(),
       this.mongo.conversations
         .aggregate<{ _id: unknown; total: number }>([
-          { $match: { unread_count: { $gt: 0 } } },
+          { $match: { unread_count: { $gt: 0 }, ...product } },
           { $group: { _id: '$area_id', total: { $sum: 1 } } },
         ])
         .toArray(),
@@ -71,7 +72,7 @@ export class AreasService {
     return { id: area._id, name: area.name, key: area.key };
   }
 
-  /** Área donde entran las conversaciones nuevas (DEFAULT_AREA_KEY, por defecto `general`). */
+  /** Área donde entran las conversaciones nuevas cuando el producto no tiene una (DEFAULT_AREA_KEY, por defecto `general`). */
   async defaultArea(): Promise<AreaDoc> {
     const area = await this.mongo.areas.findOne({ key: this.config.chat.default_area_key, delete_at: null });
     if (!area) throw new NotFound(`Área por defecto "${this.config.chat.default_area_key}" no configurada`);

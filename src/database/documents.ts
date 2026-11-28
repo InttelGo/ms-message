@@ -80,6 +80,7 @@ export interface ConversationDoc {
   service_id: number | null;
   service_ids: number[];
   name: string;
+  product_id: ObjectId | null;
   area_id: ObjectId;
   pinned: boolean;
   bot_state: Record<string, unknown> | null;
@@ -133,6 +134,7 @@ export type FlowUserStatus = 'active' | 'waiting_agent' | 'closed';
 export interface FlowUserStateDoc {
   _id: string;
   user_id: string;
+  product_id?: ObjectId | null;
   flow_key: string | null;
   current_message_key: string;
   variables: Record<string, unknown>;
@@ -158,6 +160,7 @@ export interface CampaignDoc extends Audit {
   header_media_url: string | null;
   daily_shipping_rate: number | null;
   template_id: ObjectId;
+  product_id?: ObjectId | null;
   category_ids: ObjectId[];
   total_recipients: number;
   total_sent: number;
@@ -228,4 +231,32 @@ export interface CampaignRecipientDoc {
   failed_at: Date | null;
   create_at: Date;
   update_at: Date | null;
+}
+
+/** Número de WhatsApp de la empresa (ventas, soporte…) conectado a la Cloud API. */
+export interface ProductDoc extends Audit {
+  _id: ObjectId;
+  key: string;
+  name: string;
+  description: string | null;
+  position: number | null;
+  phone_number_id: string;
+  waba_id: string | null;
+  display_phone_number: string | null;
+  verified_name: string | null;
+  quality_rating: string | null;
+  meta_status: string | null;
+  name_status: string | null;
+  code_verification_status: string | null;
+  registered: boolean | null;
+  registered_at: Date | null;
+  webhook_subscribed: boolean | null;
+  subscribed_at: Date | null;
+  synced_at: Date | null;
+  last_error: string | null;
+  bot_enabled: boolean;
+  flow_key: string | null;
+  area_id: ObjectId | null;
+  is_default: boolean;
+  active: boolean;
 }

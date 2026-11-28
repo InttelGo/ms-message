@@ -198,6 +198,11 @@ export class CreateCampaignDto {
   @IsNotEmpty()
   template_id: string;
 
+  /** Producto (número) que envía la campaña; vacío: el producto principal. */
+  @IsOptional()
+  @IsString()
+  product_id?: string | null;
+
   @IsArray()
   @IsString({ each: true })
   category_ids: string[];

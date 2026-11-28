@@ -6,6 +6,7 @@ import type { MessageDoc } from '../database/documents';
 import type { MessageType } from '../database/schemas';
 import { MongoService } from '../database/mongo.service';
 import { MetaClient } from '../integrations/meta.client';
+import { ProductsService } from '../products/products.service';
 import { SendMessageDto } from './conversation.dto';
 import { ConversationsService, ConversationSummary } from './conversations.service';
 
@@ -25,16 +26,22 @@ export class OutboundService {
     private readonly mongo: MongoService,
     private readonly conversations: ConversationsService,
     private readonly meta: MetaClient,
+    private readonly products: ProductsService,
   ) {}
 
   async send(id: string, body: SendMessageDto, actorId: number): Promise<{ conversation: ConversationSummary; message: MessageDoc }> {
     const conversation = await this.conversations.summary(id);
     const { payload, message } = await this.build(body);
-    const wamid = await this.meta.send({
-      to: conversation.phone,
-      ...payload,
-      ...(body.reply_to ? { context: { message_id: body.reply_to } } : {}),
-    });
+    // La respuesta sale por el número (producto) al que escribió el cliente.
+    const from = await this.products.numberFor(conversation.product_id);
+    const wamid = await this.meta.send(
+      {
+        to: conversation.phone,
+        ...payload,
+        ...(body.reply_to ? { context: { message_id: body.reply_to } } : {}),
+      },
+      from,
+    );
     const stored: MessageDoc = {
       ...message,
       message_id: wamid,

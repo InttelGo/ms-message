@@ -7,13 +7,14 @@ import { BadRequest, NotFound } from '../common/exceptions';
 import { maybeObjectId, toObjectId } from '../common/object-id';
 import { Page, pageOf } from '../common/pagination';
 import { escapeRegex, trimOrNull } from '../common/text';
-import type { AreaRef, ConversationDoc, MessageDoc, Sender } from '../database/documents';
+import type { AreaRef, ConversationDoc, MessageDoc, ProductDoc, Sender } from '../database/documents';
 import { MongoService } from '../database/mongo.service';
 import { MetaClient } from '../integrations/meta.client';
 import { NotificationClient } from '../integrations/notification.client';
 import { digits } from '../integrations/phone';
 import { ServiceClient, ServiceSummary } from '../integrations/service.client';
 import { UserClient } from '../integrations/user.client';
+import { ProductsService } from '../products/products.service';
 import { SERVER_EVENTS } from '../realtime/events';
 import { RealtimeService } from '../realtime/realtime.service';
 import { TypingRegistry, TypingUser } from '../realtime/typing.registry';
@@ -29,8 +30,16 @@ import {
 /** Lo que se lista y se manda por socket: la conversación sin su arreglo de mensajes. */
 export type ConversationSummary = Omit<ConversationDoc, 'messages'>;
 
+export interface ProductRef {
+  id: ObjectId;
+  key: string;
+  name: string;
+  display_phone_number: string | null;
+}
+
 export interface ConversationDetail extends ConversationSummary {
   area: AreaRef | null;
+  product: ProductRef | null;
   service: ServiceSummary | null;
   services: ServiceSummary[];
   total_messages: number;
@@ -43,6 +52,8 @@ export interface MessagePage extends Page<MessageDoc> {
 }
 
 export interface IncomingMessage {
+  /** Producto (número de la empresa) que recibió el mensaje. */
+  product: ProductDoc;
   wa_id: string;
   profile_name: string | null;
   message: MessageDoc;
@@ -86,6 +97,7 @@ export class ConversationsService {
     private readonly realtime: RealtimeService,
     private readonly typing: TypingRegistry,
     private readonly notifications: NotificationClient,
+    private readonly products: ProductsService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -94,7 +106,7 @@ export class ConversationsService {
   async list(query: ConversationListQuery): Promise<Page<ConversationListItem> & { matched_messages: unknown[] }> {
     const skip = Math.max(query.skip ?? 0, 0);
     const limit = Math.min(Math.max(query.limit ?? 20, 1), 200);
-    const base = this.baseFilter(query.area_id, query.read);
+    const base = this.baseFilter(query.area_id, query.read, query.product_id);
     const search = query.search?.trim();
     const filter: Filter<ConversationDoc> = search ? { $and: [base, this.searchFilter(search)] } : base;
     const [items, total, matched] = await Promise.all([
@@ -137,8 +149,8 @@ export class ConversationsService {
     const search = query.search?.trim();
     const withSearch = (filter: Filter<ConversationDoc>) => (search ? { $and: [filter, this.searchFilter(search)] } : filter);
     const [unread, read] = await Promise.all([
-      this.mongo.conversations.countDocuments(withSearch(this.baseFilter(query.area_id, 'unread'))),
-      this.mongo.conversations.countDocuments(withSearch(this.baseFilter(query.area_id, 'read'))),
+      this.mongo.conversations.countDocuments(withSearch(this.baseFilter(query.area_id, 'unread', query.product_id))),
+      this.mongo.conversations.countDocuments(withSearch(this.baseFilter(query.area_id, 'read', query.product_id))),
     ]);
     return [
       { key: 'unread', label: 'No leídos', total: unread },
@@ -187,13 +199,17 @@ export class ConversationsService {
       conversation = { ...conversation, ...(await this.lookupService(conversation._id, conversation.phone)) };
     }
     const ids = [...new Set([conversation.service_id, ...(conversation.service_ids ?? [])].filter((value): value is number => Boolean(value)))];
-    const [found, area] = await Promise.all([
+    const [found, area, product] = await Promise.all([
       this.services.findByIds(ids),
       this.mongo.areas.findOne({ _id: conversation.area_id }),
+      this.products.byId(conversation.product_id),
     ]);
     return {
       ...conversation,
       area: area ? { id: area._id, name: area.name, key: area.key } : null,
+      product: product
+        ? { id: product._id, key: product.key, name: product.name, display_phone_number: product.display_phone_number }
+        : null,
       service: conversation.service_id ? found.get(conversation.service_id) ?? null : null,
       services: ids.map((serviceId) => found.get(serviceId)).filter((service): service is ServiceSummary => Boolean(service)),
       last_client_message: conversation.last_client_message ?? null,
@@ -325,7 +341,7 @@ export class ConversationsService {
     const _id = toObjectId(id);
     const found = await this.mongo.conversations.findOne(
       { _id, messages: { $elemMatch: { message_id: messageId, type: { $ne: 'redirection' } } } },
-      { projection: { area_id: 1, 'messages.$': 1 } },
+      { projection: { area_id: 1, product_id: 1, 'messages.$': 1 } },
     );
     if (!found) throw new NotFound('El mensaje no existe o es un redireccionamiento');
     await this.mongo.conversations.updateOne(
@@ -334,10 +350,11 @@ export class ConversationsService {
     );
     const unread = await this.recount(_id);
     const message = found.messages?.[0];
-    if (isRead && message?.sender?.is_client) this.sendReadReceipt(messageId);
+    if (isRead && message?.sender?.is_client) this.sendReadReceipt(messageId, found.product_id);
     this.realtime.broadcast(SERVER_EVENTS.MESSAGE_READ, {
       conversation_id: _id,
       area_id: found.area_id,
+      product_id: found.product_id ?? null,
       message_id: messageId,
       is_read: isRead,
       unread_count: unread,
@@ -348,7 +365,7 @@ export class ConversationsService {
   /** Marca como leídos todos los mensajes del cliente. */
   async markAllRead(id: string): Promise<{ updated: number; unread_count: number }> {
     const _id = toObjectId(id);
-    const current = await this.mongo.conversations.findOne({ _id }, { projection: { area_id: 1, last_message: 1 } });
+    const current = await this.mongo.conversations.findOne({ _id }, { projection: { area_id: 1, product_id: 1, last_message: 1 } });
     if (!current) throw new NotFound('Conversación no encontrada');
     const result = await this.mongo.conversations.updateOne(
       { _id },
@@ -357,10 +374,11 @@ export class ConversationsService {
     );
     await this.recount(_id);
     const lastClient = await this.lastClientMessageId(_id);
-    if (lastClient) this.sendReadReceipt(lastClient);
+    if (lastClient) this.sendReadReceipt(lastClient, current.product_id);
     this.realtime.broadcast(SERVER_EVENTS.MESSAGE_READ, {
       conversation_id: _id,
       area_id: current.area_id,
+      product_id: current.product_id ?? null,
       message_id: null,
       all: true,
       is_read: true,
@@ -372,26 +390,28 @@ export class ConversationsService {
   // ─── Entrada y salida de mensajes ─────────────────────────────────────────
 
   /**
-   * Mensaje del cliente que llega por el webhook. Si es la primera vez que escribe ese teléfono,
-   * crea la conversación en el área por defecto y busca en ms-service el servicio con ese teléfono.
+   * Mensaje del cliente que llega por el webhook. Si es la primera vez que ese teléfono escribe a ese producto,
+   * crea la conversación en el área del producto (o la de por defecto) y busca en ms-service el servicio con ese teléfono.
    */
   async receive(incoming: IncomingMessage): Promise<{ conversation: ConversationSummary; message: MessageDoc; created: boolean } | null> {
     const phone = digits(incoming.wa_id);
-    let existing = (await this.mongo.conversations.findOne({ phone }, { projection: SUMMARY_PROJECTION })) as ConversationSummary | null;
+    const productId = incoming.product._id;
+    let existing = (await this.mongo.conversations.findOne({ phone, product_id: productId }, { projection: SUMMARY_PROJECTION })) as ConversationSummary | null;
     let created = false;
     if (!existing) {
-      const area = await this.areas.defaultArea();
+      const areaId = incoming.product.area_id ?? (await this.areas.defaultArea())._id;
       const lookup = await this.findServices(phone);
       const now = new Date();
       const result = await this.mongo.conversations.findOneAndUpdate(
-        { phone },
+        { phone, product_id: productId },
         {
           $setOnInsert: {
             phone,
+            product_id: productId,
             name: lookup.name ?? incoming.profile_name ?? phone,
             service_id: lookup.service_id,
             service_ids: lookup.service_ids,
-            area_id: area._id,
+            area_id: areaId,
             pinned: false,
             bot_state: null,
             unread_count: 0,
@@ -417,10 +437,10 @@ export class ConversationsService {
         groups: this.config.notifications.conversation_groups,
         event: 'conversation.created',
         sender_name: conversation.name ?? conversation.phone,
-        action: 'ha iniciado una nueva conversación de WhatsApp',
+        action: `ha iniciado una nueva conversación de WhatsApp (${incoming.product.name})`,
         content: incoming.message.content,
         reference_id: String(conversation._id),
-        data: { phone: conversation.phone },
+        data: { phone: conversation.phone, product_id: String(productId), product_key: incoming.product.key },
       });
     }
     this.realtime.broadcast(SERVER_EVENTS.MESSAGE_CREATED, {
@@ -445,8 +465,11 @@ export class ConversationsService {
     return (await this.mongo.conversations.countDocuments({ 'messages.message_id': messageId }, { limit: 1 })) > 0;
   }
 
-  async findByPhone(phone: string): Promise<ConversationSummary | null> {
-    return (await this.mongo.conversations.findOne({ phone: digits(phone) }, { projection: SUMMARY_PROJECTION })) as ConversationSummary | null;
+  async findByPhone(phone: string, productId: ObjectId): Promise<ConversationSummary | null> {
+    return (await this.mongo.conversations.findOne(
+      { phone: digits(phone), product_id: productId },
+      { projection: SUMMARY_PROJECTION },
+    )) as ConversationSummary | null;
   }
 
   /** Estado de entrega de un mensaje que salió (webhook `statuses`). */
@@ -457,7 +480,7 @@ export class ConversationsService {
     const conversation = await this.mongo.conversations.findOneAndUpdate(
       { 'messages.message_id': messageId },
       { $set: set },
-      { projection: { area_id: 1, unread_count: 1 } },
+      { projection: { area_id: 1, product_id: 1, unread_count: 1 } },
     );
     if (!conversation) return false;
     this.realtime.broadcast(SERVER_EVENTS.MESSAGE_STATUS, { conversation_id: conversation._id, area_id: conversation.area_id, message_id: messageId, status, error });
@@ -465,6 +488,7 @@ export class ConversationsService {
       this.realtime.broadcast(SERVER_EVENTS.MESSAGE_READ, {
         conversation_id: conversation._id,
         area_id: conversation.area_id,
+        product_id: conversation.product_id ?? null,
         message_id: messageId,
         is_read: true,
         unread_count: conversation.unread_count ?? 0,
@@ -544,9 +568,12 @@ export class ConversationsService {
     return row?.id ?? null;
   }
 
-  private sendReadReceipt(messageId: string): void {
+  private sendReadReceipt(messageId: string, productId: ObjectId | null | undefined): void {
     if (!this.config.meta.send_read_receipts || !this.meta.configured || messageId.startsWith('redirection-')) return;
-    this.meta.markRead(messageId).catch((error) => this.log.debug(`Confirmación de lectura no enviada: ${error.message}`));
+    this.products
+      .numberFor(productId)
+      .then((from) => this.meta.markRead(messageId, from))
+      .catch((error) => this.log.debug(`Confirmación de lectura no enviada: ${error.message}`));
   }
 
   /** Servicios de ms-service con ese teléfono. Si ms-service no responde, la conversación sigue sin servicio. */
@@ -576,10 +603,12 @@ export class ConversationsService {
     return changes;
   }
 
-  private baseFilter(areaId: string | undefined, read: 'unread' | 'read' | undefined): Filter<ConversationDoc> {
+  private baseFilter(areaId: string | undefined, read: 'unread' | 'read' | undefined, productId?: string): Filter<ConversationDoc> {
     const clauses: Filter<ConversationDoc>[] = [];
     const area = trimOrNull(areaId);
     if (area) clauses.push({ area_id: toObjectId(area, 'area_id') });
+    const product = trimOrNull(productId);
+    if (product) clauses.push({ product_id: toObjectId(product, 'product_id') });
     if (read === 'unread') clauses.push({ unread_count: { $gt: 0 } });
     if (read === 'read') clauses.push({ unread_count: { $in: [0, null as unknown as number] }, last_message_at: { $ne: null } });
     return clauses.length === 0 ? {} : clauses.length === 1 ? clauses[0] : { $and: clauses };
@@ -604,7 +633,7 @@ export class ConversationsService {
         { $match: { 'messages.content': { $regex: escapeRegex(search), $options: 'i' }, 'messages.type': { $ne: 'redirection' } } },
         { $sort: { 'messages.timestamp': -1 } },
         { $limit: 50 },
-        { $project: { _id: 0, conversation_id: '$_id', phone: 1, name: 1, area_id: 1, pinned: 1, message: '$messages' } },
+        { $project: { _id: 0, conversation_id: '$_id', phone: 1, name: 1, area_id: 1, product_id: 1, pinned: 1, message: '$messages' } },
       ])
       .toArray();
   }

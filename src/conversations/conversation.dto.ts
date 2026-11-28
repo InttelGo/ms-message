@@ -20,6 +20,11 @@ import { PageQuery } from '../common/pagination';
 export const READ_FILTERS = ['unread', 'read'] as const;
 
 export class ConversationListQuery {
+  /** Producto (tab Ventas / Soporte). */
+  @IsOptional()
+  @IsString()
+  product_id?: string;
+
   @IsOptional()
   @IsString()
   area_id?: string;
@@ -50,6 +55,11 @@ export class ConversationListQuery {
 }
 
 export class ConversationStatusQuery {
+  /** Producto (tab Ventas / Soporte). */
+  @IsOptional()
+  @IsString()
+  product_id?: string;
+
   @IsOptional()
   @IsString()
   area_id?: string;

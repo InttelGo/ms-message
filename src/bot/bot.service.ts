@@ -3,7 +3,7 @@ import { normalizeText } from '../common/text';
 import { APP_CONFIG, AppConfig } from '../config/env';
 import { AutoMessagesService } from '../auto-messages/auto-messages.service';
 import { BOT_SENDER, ConversationsService, ConversationSummary } from '../conversations/conversations.service';
-import type { FlowDoc, FlowGraph, FlowUserStateDoc, MessageDoc } from '../database/documents';
+import type { FlowDoc, FlowGraph, FlowUserStateDoc, MessageDoc, ProductDoc } from '../database/documents';
 import { MongoService } from '../database/mongo.service';
 import { FlowUserStatesService } from '../flows/flow-user-states.service';
 import { FlowsService } from '../flows/flows.service';
@@ -21,6 +21,7 @@ import {
   textContinueKey,
 } from '../flows/flow-graph';
 import { buildReplyButtons, MetaClient } from '../integrations/meta.client';
+import { ProductsService } from '../products/products.service';
 import { AUTO_MESSAGE_KEYS } from './auto-message-keys';
 import {
   evaluateCondition,
@@ -60,6 +61,8 @@ export interface BotResult {
 
 export interface BotInput {
   conversation: ConversationSummary;
+  /** Número por el que escribió el cliente: el bot responde por ese mismo número. */
+  product: ProductDoc;
   content: string;
   action_id: string | null;
 }
@@ -82,6 +85,7 @@ export class BotService {
     private readonly schedule: ChatScheduleService,
     private readonly combopay: ComboPayService,
     private readonly meta: MetaClient,
+    private readonly products: ProductsService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -89,11 +93,16 @@ export class BotService {
     return this.config.chat.bot_enabled && this.meta.configured;
   }
 
-  async handle({ conversation, content, action_id }: BotInput): Promise<BotResult> {
+  /** BOT_ENABLED apaga el bot en todos los números; cada producto lo activa o no con `bot_enabled`. */
+  enabledFor(product: ProductDoc | null): boolean {
+    return this.enabled && Boolean(product?.bot_enabled);
+  }
+
+  async handle({ conversation, product, content, action_id }: BotInput): Promise<BotResult> {
     const open = this.schedule.isOpen();
     const history = await this.history(conversation);
     const waId = conversation.phone;
-    const state = await this.states.find(waId);
+    const state = await this.states.find(waId, product._id);
     const lastBotKey = state?.current_message_key || lastBotMessageKey(history);
 
     // El cliente pide un asesor ("asesor") mientras sigue en un flujo: el flujo se finaliza y el bot deja de
@@ -106,7 +115,7 @@ export class BotService {
     }
     if (advisorClosed) return { handled: true, steps: [], via: 'advisor' };
 
-    const flow = await this.flowFor(state);
+    const flow = await this.flowFor(state, product);
     // Un flujo cerrado (el cliente pidió asesor) no sigue avanzando aunque el historial tenga mensajes del bot.
     const inFlow =
       Boolean(flow?.graph) &&
@@ -150,8 +159,10 @@ export class BotService {
     }
 
     // Arranque: el primer flujo activo cuyo regex coincide (los distintos al principal van primero).
+    // Si el producto tiene un flujo propio, solo ese puede arrancar en su número.
     if (!action_id && open) {
-      for (const candidate of await this.flows.activeFlows()) {
+      const candidates = product.flow_key ? [await this.flows.activeByKey(product.flow_key)].filter((item): item is FlowDoc => Boolean(item)) : await this.flows.activeFlows();
+      for (const candidate of candidates) {
         if (candidate.graph && matchesRegexKey(content, candidate.regex_key)) {
           return this.start(candidate, conversation, history);
         }
@@ -170,6 +181,7 @@ export class BotService {
     if (!currentKey || currentKey === AUTO_MESSAGE_KEYS.ABSENCE) return false;
     await this.states.save({
       user_id: conversation.phone,
+      product_id: conversation.product_id,
       conversation_id: conversation._id,
       flow_key: state?.flow_key ?? null,
       current_message_key: currentKey,
@@ -192,6 +204,7 @@ export class BotService {
     }
     await this.states.save({
       user_id: conversation.phone,
+      product_id: conversation.product_id,
       conversation_id: conversation._id,
       flow_key: flow.key,
       current_message_key: entry,
@@ -208,7 +221,15 @@ export class BotService {
 
     if (target === AUTO_MESSAGE_KEYS.PAYMENT_LINK_GENERATED && (variables.identification || extractIdentification(content))) {
       const identification = String(variables.identification || extractIdentification(content));
-      await this.states.save({ user_id: conversation.phone, conversation_id: conversation._id, flow_key: flow.key, current_message_key: target, variables, status: 'active' });
+      await this.states.save({
+        user_id: conversation.phone,
+        product_id: conversation.product_id,
+        conversation_id: conversation._id,
+        flow_key: flow.key,
+        current_message_key: target,
+        variables,
+        status: 'active',
+      });
       await this.paymentLinks(conversation, identification);
       return { handled: true, step: target, steps: [target], via: transition.via };
     }
@@ -221,6 +242,7 @@ export class BotService {
     }
     await this.states.save({
       user_id: conversation.phone,
+      product_id: conversation.product_id,
       conversation_id: conversation._id,
       flow_key: flow.key,
       current_message_key: finalKey,
@@ -279,7 +301,10 @@ export class BotService {
   /** Envía por WhatsApp (con botones si hay) y guarda el mensaje del bot en la conversación. */
   async sendBotMessage(conversation: ConversationSummary, content: string, botKey: string | null, actions: { id: string; title: string }[] = []): Promise<void> {
     const buttons = buildReplyButtons(actions);
-    const wamid = buttons.length ? await this.meta.sendButtons(conversation.phone, content, buttons) : await this.meta.sendText(conversation.phone, content);
+    const from = await this.products.numberFor(conversation.product_id);
+    const wamid = buttons.length
+      ? await this.meta.sendButtons(conversation.phone, content, buttons, from)
+      : await this.meta.sendText(conversation.phone, content, from);
     const message: MessageDoc = {
       message_id: wamid,
       content: buttons.length ? `${content}\n\n[${buttons.map((button) => button.title).join(' | ')}]` : content,
@@ -294,12 +319,12 @@ export class BotService {
     await this.conversations.recordOutbound(conversation._id, message, 'bot');
   }
 
-  private async flowFor(state: FlowUserStateDoc | null): Promise<FlowDoc | null> {
+  private async flowFor(state: FlowUserStateDoc | null, product: ProductDoc): Promise<FlowDoc | null> {
     if (state?.flow_key) {
       const flow = await this.flows.activeByKey(state.flow_key);
       if (flow?.graph) return flow;
     }
-    return this.flows.activeByKey(null);
+    return this.flows.activeByKey(product.flow_key ?? null);
   }
 
   private async history(conversation: ConversationSummary): Promise<MessageDoc[]> {

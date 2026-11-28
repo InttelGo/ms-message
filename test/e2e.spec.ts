@@ -24,6 +24,8 @@ interface Call {
 
 const calls: Call[] = [];
 let wamid = 0;
+let registered456 = false;
+let subscribed = false;
 
 const SERVICE = {
   id: 50,
@@ -70,9 +72,32 @@ function stub(req: IncomingMessage, res: ServerResponse, raw: string): void {
   if (url.pathname === '/api/v1/work/service/50' && req.method === 'POST') {
     return json(400, { success: false, error: { code: 'BAD_REQUEST', message: 'reserved_at es obligatorio' } });
   }
-  if (url.pathname === '/graph/123/messages') {
+  if (url.pathname === '/graph/123/messages' || url.pathname === '/graph/456/messages') {
     if (body?.status === 'read') return json(200, { success: true });
     return json(200, { messaging_product: 'whatsapp', messages: [{ id: `wamid.out.${++wamid}` }] });
+  }
+  if (url.pathname === '/graph/123' || url.pathname === '/graph/456') {
+    const id = url.pathname.split('/').pop();
+    return json(200, {
+      id,
+      display_phone_number: id === '456' ? '+57 300 000 0456' : '+57 300 000 0123',
+      verified_name: id === '456' ? 'Inttelgo Soporte' : 'Inttelgo Ventas',
+      quality_rating: 'GREEN',
+      status: id === '456' && !registered456 ? 'PENDING' : 'CONNECTED',
+      code_verification_status: 'VERIFIED',
+    });
+  }
+  if (url.pathname === '/graph/456/register' && req.method === 'POST') {
+    if (body?.pin !== '123456') return json(400, { error: { message: 'PIN incorrecto', code: 133005 } });
+    registered456 = true;
+    return json(200, { success: true });
+  }
+  if (url.pathname === '/graph/waba/subscribed_apps') {
+    if (req.method === 'POST') subscribed = true;
+    return json(200, req.method === 'POST' ? { success: true } : { data: subscribed ? [{ whatsapp_business_api_data: { id: 'app' } }] : [] });
+  }
+  if (url.pathname === '/graph/waba/phone_numbers') {
+    return json(200, { data: [{ id: '123', display_phone_number: '+57 300 000 0123' }, { id: '456', display_phone_number: '+57 300 000 0456' }] });
   }
   if (url.pathname === '/graph/waba/message_templates' && req.method === 'GET') {
     return json(200, {
@@ -131,6 +156,8 @@ describe('ms-message (e2e)', () => {
       META_GRAPH_URL: `${stubUrl}/graph`,
       META_TOKEN: 'test-token',
       META_NUMBER_ID: '123',
+      // Sin número de soporte no se siembra: la prueba de productos lo agrega por la API.
+      META_SUPPORT_NUMBER_ID: '',
       META_WABA_ID: 'waba',
       META_VERIFY_TOKEN: 'verify-me',
       META_APP_SECRET: '',
@@ -473,6 +500,84 @@ describe('ms-message (e2e)', () => {
     await app.get(CampaignWorker).tick();
     const done = await request(app.getHttpServer()).get(`/api/v1/message/campaigns/${id}`).expect(200);
     expect(done.body.data).toMatchObject({ status: 'completed', total_sent: 2, total_received: 1, total_read: 1, total_failed: 0, total_pending: 0 });
+  });
+
+  it('crea el producto principal con META_NUMBER_ID y le asigna las conversaciones', async () => {
+    const products = await request(app.getHttpServer()).get('/api/v1/message/products/select').expect(200);
+    expect(products.body.data.items).toEqual([expect.objectContaining({ key: 'ventas', is_default: true })]);
+    const salesId = products.body.data.items[0].value;
+    const detail = await request(app.getHttpServer()).get(`/api/v1/message/conversations/${conversationId}`).expect(200);
+    expect(detail.body.data).toMatchObject({ product_id: salesId, product: { key: 'ventas' } });
+    const state = await mongo.db(DATABASE).collection('flow_user_states').findOne({ user_id: WA_ID });
+    expect(state?._id).toBe(`${WA_ID}:${salesId}`);
+  });
+
+  it('registra el número de soporte, separa sus conversaciones y responde por ese número', async () => {
+    const numbers = await request(app.getHttpServer()).get('/api/v1/message/products/meta/phone-numbers').expect(200);
+    expect(numbers.body.data.map((item: any) => [item.id, Boolean(item.product_id)])).toEqual([['123', true], ['456', false]]);
+
+    const created = await request(app.getHttpServer())
+      .post('/api/v1/message/products')
+      .set('X-User-Id', '7')
+      .send({ name: 'Soporte', key: 'soporte', phone_number_id: '456', position: 2 })
+      .expect(201);
+    const support = created.body.data;
+    expect(support).toMatchObject({
+      key: 'soporte',
+      is_default: false,
+      bot_enabled: false,
+      display_phone_number: '+57 300 000 0456',
+      verified_name: 'Inttelgo Soporte',
+      meta_status: 'PENDING',
+      webhook_subscribed: false,
+    });
+
+    const duplicated = await request(app.getHttpServer()).post('/api/v1/message/products').set('X-User-Id', '7').send({ name: 'Otro', phone_number_id: '456' });
+    expect(duplicated.status).toBe(409);
+    const badPin = await request(app.getHttpServer()).post(`/api/v1/message/products/${support.id}/register`).set('X-User-Id', '7').send({ pin: '000000' });
+    expect(badPin.status).toBe(400);
+    const failed = await request(app.getHttpServer()).get(`/api/v1/message/products/${support.id}`).expect(200);
+    expect(failed.body.data.last_error).toBe('PIN incorrecto');
+
+    const registered = await request(app.getHttpServer()).post(`/api/v1/message/products/${support.id}/register`).set('X-User-Id', '7').send({ pin: '123456' }).expect(200);
+    expect(registered.body.data).toMatchObject({ registered: true, webhook_subscribed: true, meta_status: 'CONNECTED', last_error: null });
+    expect(calls.some((call) => call.path === '/graph/waba/subscribed_apps' && call.method === 'POST')).toBe(true);
+
+    // El mismo cliente escribe al número de soporte: conversación aparte y el bot no responde (bot_enabled false).
+    const before = calls.filter((call) => call.path === '/graph/456/messages').length;
+    await webhook({
+      metadata: { display_phone_number: '573000000456', phone_number_id: '456' },
+      contacts: [{ wa_id: WA_ID, profile: { name: 'Anita' } }],
+      messages: [{ from: WA_ID, id: 'wamid.support.1', timestamp: String(Math.floor(Date.now() / 1000)), type: 'text', text: { body: 'hola' } }],
+    }).expect(200);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(calls.filter((call) => call.path === '/graph/456/messages').length).toBe(before);
+
+    const list = await request(app.getHttpServer()).get('/api/v1/message/conversations').query({ product_id: support.id }).expect(200);
+    expect(list.body.data.total).toBe(1);
+    const supportConversation = list.body.data.items[0];
+    expect(supportConversation).toMatchObject({ phone: WA_ID, product_id: support.id, unread_count: 1 });
+    expect(supportConversation.id).not.toBe(conversationId);
+
+    const unread = await request(app.getHttpServer()).get('/api/v1/message/products/unread').expect(200);
+    expect(unread.body.data.map((item: any) => [item.key, item.unread_chats])).toEqual([['ventas', expect.any(Number)], ['soporte', 1]]);
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/message/conversations/${supportConversation.id}/messages`)
+      .set('X-User-Id', '7')
+      .send({ type: 'text', content: 'Hola, te ayudo con tu servicio' })
+      .expect(201);
+    expect(calls.filter((call) => call.path === '/graph/456/messages').pop()?.body).toMatchObject({ to: WA_ID, text: { body: 'Hola, te ayudo con tu servicio' } });
+
+    const remove = await request(app.getHttpServer()).delete(`/api/v1/message/products/${support.id}`).set('X-User-Id', '7');
+    expect(remove.status).toBe(409);
+    const disableDefault = await request(app.getHttpServer())
+      .put(`/api/v1/message/products/${supportConversation.product_id}`)
+      .set('X-User-Id', '7')
+      .send({ is_default: true, bot_enabled: true });
+    expect(disableDefault.status).toBe(200);
+    const select = await request(app.getHttpServer()).get('/api/v1/message/products/select').expect(200);
+    expect(select.body.data.items.map((item: any) => [item.key, item.is_default])).toEqual([['ventas', false], ['soporte', true]]);
   });
 
   it('responde los errores con el sobre estándar', async () => {

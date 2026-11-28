@@ -14,6 +14,7 @@ import type {
   FlowDoc,
   FlowUserStateDoc,
   MapNodeStatusDoc,
+  ProductDoc,
 } from './documents';
 import { ALL_SCHEMAS, COLLECTIONS, CollectionSchema } from './schemas';
 
@@ -74,6 +75,9 @@ export class MongoService implements OnModuleInit, OnApplicationShutdown {
   get campaignCategories(): Collection<CampaignCategoryDoc> {
     return this.db.collection<CampaignCategoryDoc>(COLLECTIONS.campaign_categories);
   }
+  get products(): Collection<ProductDoc> {
+    return this.db.collection<ProductDoc>(COLLECTIONS.products);
+  }
   get campaignRecipients(): Collection<CampaignRecipientDoc> {
     return this.db.collection<CampaignRecipientDoc>(COLLECTIONS.campaign_recipients);
   }
@@ -93,6 +97,12 @@ export class MongoService implements OnModuleInit, OnApplicationShutdown {
         validationLevel: 'moderate',
         validationAction: 'error',
       });
+    }
+    for (const name of schema.drop_indexes ?? []) {
+      if (await this.db.collection(schema.collection).indexExists(name)) {
+        await this.db.collection(schema.collection).dropIndex(name);
+        this.log.log(`Índice ${schema.collection}.${name} eliminado`);
+      }
     }
     for (const index of schema.indexes) {
       await this.db.collection(schema.collection).createIndex(index.keys, index.options);

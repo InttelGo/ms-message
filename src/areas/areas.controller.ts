@@ -19,10 +19,10 @@ export class AreasController {
     return this.areas.select();
   }
 
-  /** Áreas con `unread_chats`: conversaciones con mensajes del cliente sin leer. */
+  /** Áreas con `unread_chats`: conversaciones con mensajes del cliente sin leer (del producto, si viene `product_id`). */
   @Get('unread')
-  unread() {
-    return this.areas.withUnread();
+  unread(@Query('product_id') productId?: string) {
+    return this.areas.withUnread(productId);
   }
 
   @Post('search')

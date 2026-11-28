@@ -12,6 +12,19 @@ export interface ReplyButton {
   title: string;
 }
 
+const PHONE_FIELDS = 'id,display_phone_number,verified_name,quality_rating,status,name_status,code_verification_status,platform_type';
+
+export interface MetaPhoneNumber {
+  id: string;
+  display_phone_number?: string;
+  verified_name?: string;
+  quality_rating?: string;
+  status?: string;
+  name_status?: string;
+  code_verification_status?: string;
+  platform_type?: string;
+}
+
 export interface MediaDownload {
   body: ReadableStream<Uint8Array>;
   content_type: string;
@@ -26,13 +39,17 @@ export class MetaClient {
 
   constructor(@Inject(APP_CONFIG) private readonly config: AppConfig) {}
 
+  /** Hay token de acceso. El número que envía lo pone cada producto (o META_NUMBER_ID si no se indica). */
   get configured(): boolean {
-    return Boolean(this.config.meta.token && this.config.meta.number_id);
+    return Boolean(this.config.meta.token);
   }
 
-  /** Envía un mensaje (payload de la Cloud API sin `messaging_product`). Devuelve el wamid. */
-  async send(payload: Record<string, unknown>): Promise<string> {
-    const data = await this.request(`/${this.numberId()}/messages`, {
+  /**
+   * Envía un mensaje (payload de la Cloud API sin `messaging_product`) desde el número `from`
+   * (phone_number_id del producto). Devuelve el wamid.
+   */
+  async send(payload: Record<string, unknown>, from?: string | null): Promise<string> {
+    const data = await this.request(`/${this.numberId(from)}/messages`, {
       method: 'POST',
       json: { messaging_product: 'whatsapp', recipient_type: 'individual', ...payload },
     });
@@ -41,14 +58,14 @@ export class MetaClient {
     return id;
   }
 
-  sendText(to: string, body: string): Promise<string> {
-    return this.send({ to, type: 'text', text: { body, preview_url: true } });
+  sendText(to: string, body: string, from?: string | null): Promise<string> {
+    return this.send({ to, type: 'text', text: { body, preview_url: true } }, from);
   }
 
   /** Mensaje con botones de respuesta; sin botones válidos sale como texto. */
-  sendButtons(to: string, body: string, actions: ReplyButton[]): Promise<string> {
+  sendButtons(to: string, body: string, actions: ReplyButton[], from?: string | null): Promise<string> {
     const buttons = buildReplyButtons(actions);
-    if (buttons.length === 0) return this.sendText(to, body);
+    if (buttons.length === 0) return this.sendText(to, body, from);
     const text = String(body || '').replace(/\*/g, '').trim() || 'Selecciona una opción:';
     return this.send({
       to,
@@ -58,23 +75,23 @@ export class MetaClient {
         body: { text: text.slice(0, MAX_INTERACTIVE_BODY) },
         action: { buttons: buttons.map((button) => ({ type: 'reply', reply: button })) },
       },
-    });
+    }, from);
   }
 
   /** Marca como leído en WhatsApp un mensaje del cliente (doble check azul). */
-  async markRead(messageId: string): Promise<void> {
-    await this.request(`/${this.numberId()}/messages`, {
+  async markRead(messageId: string, from?: string | null): Promise<void> {
+    await this.request(`/${this.numberId(from)}/messages`, {
       method: 'POST',
       json: { messaging_product: 'whatsapp', status: 'read', message_id: messageId },
     });
   }
 
-  async uploadMedia(file: { buffer: Buffer; mimetype: string; originalname: string }): Promise<string> {
+  async uploadMedia(file: { buffer: Buffer; mimetype: string; originalname: string }, from?: string | null): Promise<string> {
     const form = new FormData();
     form.append('messaging_product', 'whatsapp');
     form.append('type', file.mimetype);
     form.append('file', new Blob([new Uint8Array(file.buffer)], { type: file.mimetype }), file.originalname);
-    const data = await this.request(`/${this.numberId()}/media`, { method: 'POST', form });
+    const data = await this.request(`/${this.numberId(from)}/media`, { method: 'POST', form });
     if (!data?.id) throw new BadGateway('WhatsApp no devolvió el id del archivo');
     return String(data.id);
   }
@@ -118,9 +135,9 @@ export class MetaClient {
   }
 
   /** Plantillas de la cuenta de WhatsApp Business (todas las páginas). */
-  async listTemplates(): Promise<any[]> {
+  async listTemplates(wabaId?: string | null): Promise<any[]> {
     const templates: any[] = [];
-    let path: string | null = `/${this.wabaId()}/message_templates?limit=100`;
+    let path: string | null = `/${this.wabaId(wabaId)}/message_templates?limit=100`;
     for (let page = 0; path && page < 20; page++) {
       const data = await this.request(path, { method: 'GET' });
       templates.push(...(data?.data ?? []));
@@ -131,22 +148,77 @@ export class MetaClient {
   }
 
   /** Envía la plantilla a revisión de Meta. Devuelve `{ id, status, category }`. */
-  createTemplate(body: Record<string, unknown>): Promise<any> {
-    return this.request(`/${this.wabaId()}/message_templates`, { method: 'POST', json: body });
+  createTemplate(body: Record<string, unknown>, wabaId?: string | null): Promise<any> {
+    return this.request(`/${this.wabaId(wabaId)}/message_templates`, { method: 'POST', json: body });
   }
 
-  private numberId(): string {
-    if (!this.configured) {
-      throw new ApiException(503, 'META_NOT_CONFIGURED', 'La integración con WhatsApp no está configurada (META_TOKEN, META_NUMBER_ID)');
-    }
-    return this.config.meta.number_id;
+  // ─── Números de la cuenta (productos) ─────────────────────────────────────
+
+  /** Datos del número en Meta: teléfono visible, nombre verificado, calidad y estado. */
+  phoneNumber(phoneNumberId: string): Promise<MetaPhoneNumber> {
+    return this.request(`/${encodeURIComponent(this.requireId(phoneNumberId))}?fields=${PHONE_FIELDS}`, { method: 'GET' });
   }
 
-  private wabaId(): string {
-    if (!this.config.meta.token || !this.config.meta.waba_id) {
-      throw new ApiException(503, 'META_NOT_CONFIGURED', 'Falta META_WABA_ID para administrar plantillas');
+  /** Números de la cuenta de WhatsApp Business. */
+  async phoneNumbers(wabaId?: string | null): Promise<MetaPhoneNumber[]> {
+    const data = await this.request(`/${this.wabaId(wabaId)}/phone_numbers?fields=${PHONE_FIELDS}&limit=100`, { method: 'GET' });
+    return data?.data ?? [];
+  }
+
+  /** Registra el número en la Cloud API con el PIN de verificación en dos pasos (6 dígitos). */
+  async register(phoneNumberId: string, pin: string): Promise<void> {
+    await this.request(`/${encodeURIComponent(this.requireId(phoneNumberId))}/register`, {
+      method: 'POST',
+      json: { messaging_product: 'whatsapp', pin },
+    });
+  }
+
+  async deregister(phoneNumberId: string): Promise<void> {
+    await this.request(`/${encodeURIComponent(this.requireId(phoneNumberId))}/deregister`, { method: 'POST', json: {} });
+  }
+
+  /** Pide a Meta el código de verificación del número por SMS o llamada. */
+  async requestCode(phoneNumberId: string, method: 'SMS' | 'VOICE', language: string): Promise<void> {
+    await this.request(`/${encodeURIComponent(this.requireId(phoneNumberId))}/request_code`, {
+      method: 'POST',
+      json: { code_method: method, language },
+    });
+  }
+
+  async verifyCode(phoneNumberId: string, code: string): Promise<void> {
+    await this.request(`/${encodeURIComponent(this.requireId(phoneNumberId))}/verify_code`, { method: 'POST', json: { code } });
+  }
+
+  /** Suscribe la app a los webhooks de la WABA: sin esto Meta no manda los mensajes del número. */
+  async subscribeApp(wabaId?: string | null): Promise<void> {
+    await this.request(`/${this.wabaId(wabaId)}/subscribed_apps`, { method: 'POST', json: {} });
+  }
+
+  async subscribedApps(wabaId?: string | null): Promise<any[]> {
+    const data = await this.request(`/${this.wabaId(wabaId)}/subscribed_apps`, { method: 'GET' });
+    return data?.data ?? [];
+  }
+
+  private numberId(from?: string | null): string {
+    const id = from?.trim() || this.config.meta.number_id;
+    if (!this.configured || !id) {
+      throw new ApiException(503, 'META_NOT_CONFIGURED', 'La integración con WhatsApp no está configurada (META_TOKEN y el número del producto)');
     }
-    return this.config.meta.waba_id;
+    return encodeURIComponent(id);
+  }
+
+  private wabaId(wabaId?: string | null): string {
+    const id = wabaId?.trim() || this.config.meta.waba_id;
+    if (!this.config.meta.token || !id) {
+      throw new ApiException(503, 'META_NOT_CONFIGURED', 'Falta la cuenta de WhatsApp Business (META_WABA_ID o la del producto)');
+    }
+    return encodeURIComponent(id);
+  }
+
+  private requireId(id: string): string {
+    if (!this.configured) throw new ApiException(503, 'META_NOT_CONFIGURED', 'Falta META_TOKEN');
+    if (!id?.trim()) throw new ApiException(400, 'BAD_REQUEST', 'phone_number_id es obligatorio');
+    return id.trim();
   }
 
   private async request(path: string, options: { method: string; json?: unknown; form?: FormData }): Promise<any> {

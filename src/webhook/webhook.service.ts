@@ -4,6 +4,7 @@ import { APP_CONFIG, AppConfig } from '../config/env';
 import { BotService } from '../bot/bot.service';
 import { CampaignsService } from '../campaigns/campaigns.service';
 import { ConversationsService } from '../conversations/conversations.service';
+import { ProductsService } from '../products/products.service';
 import { parseIncoming, parseStatus } from './webhook.parser';
 
 export interface WebhookResult {
@@ -20,6 +21,7 @@ export class WebhookService {
     private readonly conversations: ConversationsService,
     private readonly campaigns: CampaignsService,
     private readonly bot: BotService,
+    private readonly products: ProductsService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -53,7 +55,15 @@ export class WebhookService {
           await this.campaigns.applyStatus(status.message_id, status.status, status.error).catch((error) => this.fail(result, error));
         }
         const contacts: any[] = value.contacts ?? [];
-        for (const message of value.messages ?? []) {
+        const incoming: any[] = value.messages ?? [];
+        // El número de la empresa que recibió el mensaje decide el producto (ventas, soporte…).
+        const product = incoming.length ? await this.products.byPhoneNumberId(value.metadata?.phone_number_id) : null;
+        if (incoming.length && !product) {
+          result.failed += incoming.length;
+          this.log.error('Webhook: no hay productos configurados; crea uno o define META_NUMBER_ID');
+          continue;
+        }
+        for (const message of incoming) {
           const contact = contacts.find((item) => item?.wa_id === message?.from) ?? contacts[0];
           const waId = String(contact?.wa_id ?? message?.from ?? '').replace(/\D/g, '');
           if (!waId || !message?.id) {
@@ -64,13 +74,13 @@ export class WebhookService {
             if (await this.conversations.exists(String(message.id))) continue;
             const profileName = contact?.profile?.name?.trim() || null;
             const parsed = parseIncoming(message, waId, profileName);
-            const stored = await this.conversations.receive({ wa_id: waId, profile_name: profileName, message: parsed.message });
+            const stored = await this.conversations.receive({ product: product!, wa_id: waId, profile_name: profileName, message: parsed.message });
             if (!stored) continue;
             result.messages++;
-            if (parsed.run_bot && this.bot.enabled) {
+            if (parsed.run_bot && this.bot.enabledFor(product!)) {
               // El bot corre aparte: el webhook responde rápido y Meta no reintenta.
               void this.bot
-                .handle({ conversation: stored.conversation, content: parsed.bot_content ?? '', action_id: parsed.action_id })
+                .handle({ conversation: stored.conversation, product: product!, content: parsed.bot_content ?? '', action_id: parsed.action_id })
                 .catch((error) => this.log.error(`Bot (${waId}): ${error.message}`));
             }
           } catch (error) {
