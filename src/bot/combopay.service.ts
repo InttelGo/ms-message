@@ -50,9 +50,13 @@ export class ComboPayService {
     return invoices?.length ? { identification: key, invoices } : null;
   }
 
-  /** Lo que se le envía al cliente sale solo del archivo: el número de cada factura. */
-  paymentLinks(invoices: Invoice[]): string[] {
-    return invoices.map((invoice) => invoice.invoice_number);
+  /** Link de pago de cada factura: COMBOPAY_BASE_URL/NO_FACTURA (sin base, `url` queda en null). */
+  paymentLinks(invoices: Invoice[]): { invoice_number: string; url: string | null }[] {
+    const base = this.config.chat.combopay_base_url;
+    return invoices.map((invoice) => ({
+      invoice_number: invoice.invoice_number,
+      url: base ? `${base}/${encodeURIComponent(invoice.invoice_number)}` : null,
+    }));
   }
 
   /** Reemplaza el listado de facturas. El bot usa el .xlsx más reciente del directorio. */

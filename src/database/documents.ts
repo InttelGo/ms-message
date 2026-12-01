@@ -20,6 +20,8 @@ export interface MessageAction {
   id: string;
   title: string;
   target_message_key?: string | null;
+  /** Solo en botones de tipo `url` (link que abre el cliente). */
+  url?: string;
 }
 
 export interface AutoMessageDoc extends Audit {

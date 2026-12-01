@@ -49,6 +49,7 @@ export interface AppConfig {
     country_code: string;
     schedule_file: string;
     combopay_directory: string;
+    combopay_base_url: string;
     bot_enabled: boolean;
     ticket_origin_id: number | null;
   };
@@ -93,6 +94,7 @@ export function readConfig(): AppConfig {
       country_code: text('PHONE_COUNTRY_CODE', '57'),
       schedule_file: text('CHAT_SCHEDULE_FILE', 'config/chat-schedule.json'),
       combopay_directory: text('COMBOPAY_DIRECTORY', 'data/combopay'),
+      combopay_base_url: url('COMBOPAY_BASE_URL', ''),
       bot_enabled: bool('BOT_ENABLED', true),
       ticket_origin_id: ticketOrigin > 0 ? ticketOrigin : null,
     },

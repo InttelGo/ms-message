@@ -38,6 +38,7 @@ import { ComboPayService } from './combopay.service';
 const CLIENT_NOT_FOUND =
   'No encontramos facturas pendientes con esa cédula. Verifica el número e inténtalo de nuevo, o espera a un asesor.';
 const GENERAL_ERROR = 'Ocurrió un error al procesar tu solicitud. Un asesor te atenderá en breve.';
+const PAY_BUTTON_TITLE = 'Paga tu factura aquí';
 /** WhatsApp puede descartar el segundo mensaje si va pegado al primero. */
 const CHAIN_DELAY_MS = 600;
 
@@ -267,6 +268,7 @@ export class BotService {
         return;
       }
       const links = this.combopay.paymentLinks(result.invoices);
+      const numbers = links.map((link) => link.invoice_number);
       const first = result.invoices[0];
       const linksTitle = links.length > 1 ? 'Links de pago' : 'Link de pago';
       // Nombres en español (los de los mensajes guardados) y en inglés (los de versiones anteriores).
@@ -279,9 +281,24 @@ export class BotService {
         phone: first.phone || 'N/A',
         titulo_links: linksTitle,
         links_title: linksTitle,
-        links: links.length > 1 ? links.map((link, index) => `${index + 1}. ${link}`).join('\n') : links[0] ?? '',
+        links: numbers.length > 1 ? numbers.map((number, index) => `${index + 1}. ${number}`).join('\n') : numbers[0] ?? '',
       });
+      const withUrl = links.filter((link): link is { invoice_number: string; url: string } => Boolean(link.url));
+      if (withUrl.length === 0) {
+        this.log.warn('COMBOPAY_BASE_URL no está configurado: el link de pago sale sin botón, solo con el número de factura.');
+        await this.sendBotMessage(conversation, content, AUTO_MESSAGE_KEYS.PAYMENT_LINK_GENERATED);
+        return;
+      }
+      // WhatsApp permite un solo botón de link por mensaje: con varias facturas va uno por factura.
+      if (withUrl.length === 1) {
+        await this.sendBotMessage(conversation, content, AUTO_MESSAGE_KEYS.PAYMENT_LINK_GENERATED, [], { title: PAY_BUTTON_TITLE, url: withUrl[0].url });
+        return;
+      }
       await this.sendBotMessage(conversation, content, AUTO_MESSAGE_KEYS.PAYMENT_LINK_GENERATED);
+      for (const [index, link] of withUrl.entries()) {
+        await new Promise((resolve) => setTimeout(resolve, CHAIN_DELAY_MS));
+        await this.sendBotMessage(conversation, `Factura ${index + 1}: ${link.invoice_number}`, null, [], { title: PAY_BUTTON_TITLE, url: link.url });
+      }
     } catch (error) {
       this.log.warn(`No se pudo generar el link de pago: ${error.message}`);
       await this.sendBotMessage(conversation, GENERAL_ERROR, null);
@@ -298,10 +315,34 @@ export class BotService {
     await this.sendBotMessage(conversation, await this.messages.render(key, variables), key, actions);
   }
 
-  /** Envía por WhatsApp (con botones si hay) y guarda el mensaje del bot en la conversación. */
-  async sendBotMessage(conversation: ConversationSummary, content: string, botKey: string | null, actions: { id: string; title: string }[] = []): Promise<void> {
-    const buttons = buildReplyButtons(actions);
+  /**
+   * Envía por WhatsApp y guarda el mensaje del bot en la conversación. Con `link` sale con un botón
+   * que abre esa URL (y se ignoran los botones de respuesta); si no, con botones de respuesta si hay.
+   */
+  async sendBotMessage(
+    conversation: ConversationSummary,
+    content: string,
+    botKey: string | null,
+    actions: { id: string; title: string }[] = [],
+    link: { title: string; url: string } | null = null,
+  ): Promise<void> {
     const from = await this.products.numberFor(conversation.product_id);
+    if (link) {
+      const wamid = await this.meta.sendCtaUrl(conversation.phone, content, link.title, link.url, from);
+      await this.conversations.recordOutbound(conversation._id, {
+        message_id: wamid,
+        content: `${content}\n\n[${link.title}: ${link.url}]`,
+        type: 'text',
+        is_read: false,
+        status: 'sent',
+        timestamp: Date.now(),
+        sender: BOT_SENDER,
+        bot_key: botKey,
+        actions: [{ type: 'url', id: 'pay_invoice', title: link.title, url: link.url }],
+      }, 'bot');
+      return;
+    }
+    const buttons = buildReplyButtons(actions);
     const wamid = buttons.length
       ? await this.meta.sendButtons(conversation.phone, content, buttons, from)
       : await this.meta.sendText(conversation.phone, content, from);

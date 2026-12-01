@@ -78,6 +78,20 @@ export class MetaClient {
     }, from);
   }
 
+  /** Mensaje con un botón que abre un link (cta_url). WhatsApp permite un solo botón de este tipo. */
+  sendCtaUrl(to: string, body: string, title: string, url: string, from?: string | null): Promise<string> {
+    const text = String(body || '').trim() || title;
+    return this.send({
+      to,
+      type: 'interactive',
+      interactive: {
+        type: 'cta_url',
+        body: { text: text.slice(0, MAX_INTERACTIVE_BODY) },
+        action: { name: 'cta_url', parameters: { display_text: title.slice(0, MAX_BUTTON_TITLE), url } },
+      },
+    }, from);
+  }
+
   /** Marca como leído en WhatsApp un mensaje del cliente (doble check azul). */
   async markRead(messageId: string, from?: string | null): Promise<void> {
     await this.request(`/${this.numberId(from)}/messages`, {

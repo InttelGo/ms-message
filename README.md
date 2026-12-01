@@ -23,7 +23,7 @@ Lo que no es de este dominio se consulta por HTTP:
 - **Redirección**: pasa la conversación a otra área; el mensaje guarda solo el área destino y el contenido.
 - **Procesos del cliente**: tickets (ms-ticket) y tareas (ms-work) del servicio de la conversación.
 - **Áreas**, **mensajes automáticos**, **estados del mapa de nodos**: catálogos con baja lógica.
-- **Flujos** (React Flow) y **estado del cliente en el flujo**; el **bot** responde fuera de horario, arranca el flujo cuyo `regex_key` coincide, avanza por botones y condiciones, y en `link_pago_generado` busca las facturas de ComboPay por cédula.
+- **Flujos** (React Flow) y **estado del cliente en el flujo**; el **bot** responde fuera de horario, arranca el flujo cuyo `regex_key` coincide, avanza por botones y condiciones, y en `link_pago_generado` busca las facturas de ComboPay por cédula y envía cada una con un botón "Paga tu factura aquí" que abre `COMBOPAY_BASE_URL/NO_FACTURA`.
 - **Campañas**: plantillas (crear y enviar a revisión de Meta, o sincronizar desde Meta), variables, categorías (audiencias), campañas con programación y tope diario, destinatarios con su estado de entrega (enviado, entregado, leído, fallido).
 - **Socket.IO**: mensajes en tiempo real, presencia y "escribiendo".
 
