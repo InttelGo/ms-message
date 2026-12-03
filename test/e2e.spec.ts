@@ -431,6 +431,27 @@ describe('ms-message (e2e)', () => {
     expect(still.body.data).toMatchObject({ current_message_key: 'menu_principal', status: 'closed' });
   });
 
+  it('finaliza el flujo en curso cuando interviene un asesor', async () => {
+    await inbound('wamid.in.agent.flow.1', 'hola').expect(200);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const started = await request(app.getHttpServer()).get(`/api/v1/message/flow-user-states/${WA_ID}`).expect(200);
+    expect(started.body.data).toMatchObject({ current_message_key: 'menu_principal', status: 'active' });
+
+    await request(app.getHttpServer())
+      .post(`/api/v1/message/conversations/${conversationId}/messages`)
+      .set('X-User-Id', '7')
+      .send({ type: 'text', content: 'Hola, te atiendo yo' })
+      .expect(201);
+    const closed = await request(app.getHttpServer()).get(`/api/v1/message/flow-user-states/${WA_ID}`).expect(200);
+    expect(closed.body.data).toMatchObject({ flow_key: 'flujo_principal', current_message_key: 'menu_principal', status: 'closed' });
+
+    // Cerrado: el botón del menú ya no avanza el flujo.
+    const before = calls.filter((call) => call.path === '/graph/123/messages').length;
+    await inbound('wamid.in.agent.flow.2', 'Soporte', { type: 'interactive', text: undefined, interactive: { type: 'button_reply', button_reply: { id: 'soporte', title: 'Soporte' } } }).expect(200);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(calls.filter((call) => call.path === '/graph/123/messages').slice(before)).toHaveLength(0);
+  });
+
   it('envía una campaña con plantilla aprobada y cuenta las entregas', async () => {
     const actor = { 'X-User-Id': '7' };
     const sync = await request(app.getHttpServer()).post('/api/v1/message/campaigns/templates/sync').set(actor).expect(200);

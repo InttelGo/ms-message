@@ -3,7 +3,7 @@ import { normalizeText } from '../common/text';
 import { APP_CONFIG, AppConfig } from '../config/env';
 import { AutoMessagesService } from '../auto-messages/auto-messages.service';
 import { BOT_SENDER, ConversationsService, ConversationSummary } from '../conversations/conversations.service';
-import type { FlowDoc, FlowGraph, FlowUserStateDoc, MessageDoc, ProductDoc } from '../database/documents';
+import type { FlowDoc, FlowGraph, FlowNode, FlowUserStateDoc, MessageDoc, ProductDoc } from '../database/documents';
 import { MongoService } from '../database/mongo.service';
 import { FlowUserStatesService } from '../flows/flow-user-states.service';
 import { FlowsService } from '../flows/flows.service';
@@ -130,6 +130,10 @@ export class BotService {
     // Primero se sigue el paso en curso (el problema de soporte no debe reabrir el menú).
     if (flow?.graph && inFlow && (lastBotKey || action_id)) {
       const transition = resolveTransition(flow.graph, current, content, action_id);
+      if (transition?.via === 'condition' && !transition.passed) {
+        // Queda en el log qué escribió el cliente cuando no pasa la validación (cédula, número de plan…).
+        this.log.log(`Condición "${transition.condition_type}" no se cumplió en "${current}" (${waId}): ${JSON.stringify(content.slice(0, 60))}`);
+      }
       if (transition) return this.apply(flow, transition, content, conversation, state);
 
       if (!action_id && (current === AUTO_MESSAGE_KEYS.PLAN_LIST || lastBotKey === AUTO_MESSAGE_KEYS.PLAN_LIST) && extractPlanNumber(content)) {
@@ -434,9 +438,28 @@ export function resolveEntryMessage(flow: FlowDoc): string {
   return (menu && nodeMessageKey(menu)) || configured;
 }
 
+/**
+ * Siguiente paso desde el mensaje en curso. Si el mismo mensaje está varias veces en el grafo (p. ej. la solicitud de
+ * cédula copiada para volver después del error), se prueba primero la copia que tiene condición o botones.
+ */
 export function resolveTransition(graph: FlowGraph, currentKey: string, content: string, actionId: string | null): Transition | null {
-  const node = findAutomessageNode(graph, currentKey);
-  if (!node) return null;
+  const nodes = automessageNodes(graph, currentKey);
+  const ordered = [
+    ...nodes.filter((node) => conditionAfter(graph, node.id) || buttonsOf(graph, node.id).length > 0),
+    ...nodes.filter((node) => !conditionAfter(graph, node.id) && buttonsOf(graph, node.id).length === 0),
+  ];
+  for (const node of ordered) {
+    const transition = transitionFrom(graph, node, content, actionId);
+    if (transition) return transition;
+  }
+  return null;
+}
+
+function automessageNodes(graph: FlowGraph, messageKey: string): FlowNode[] {
+  return normalizeGraph(graph).nodes.filter((item) => nodeType(item) === NODE_TYPES.AUTOMESSAGE && nodeMessageKey(item) === messageKey);
+}
+
+function transitionFrom(graph: FlowGraph, node: FlowNode, content: string, actionId: string | null): Transition | null {
   if (actionId) {
     const target = buttonsOf(graph, node.id).find((button) => button.action_id === actionId)?.target_message_key;
     if (target) return { via: 'button', target_message_key: target, action_id: actionId };

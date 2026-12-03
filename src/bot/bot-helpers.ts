@@ -18,14 +18,24 @@ export const extractIdentification = (content: unknown): string | null => {
   return value.length >= 6 && value.length <= 12 ? value : null;
 };
 
-/** El mensaje es solo una cédula (dígitos con puntos, guiones o espacios). */
+/** Caracteres invisibles que WhatsApp o el teclado meten al copiar y pegar (marcas de dirección, espacios de ancho cero). */
+const INVISIBLE = /[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF]/g;
+/** Palabras con que el cliente acompaña la cédula: "CC 123…", "mi cédula es 123…", "C.C. No. 123…". */
+const IDENTIFICATION_WORDS = /\b(mi|el|la|es|soy|numero|nro|num|no|n|de|del|cedula|cc|c|documento|identificacion|id|ti|ce|nit)\b/g;
+
+/**
+ * El mensaje es una cédula: de 6 a 12 dígitos, con o sin puntos, comas, espacios o guiones, y a lo sumo las
+ * palabras con que se suele acompañar ("CC", "mi cédula es"). Un texto con otras palabras no cuenta.
+ */
 export const isOnlyIdentification = (content: unknown): boolean => {
-  const trimmed = String(content ?? '').trim();
-  return Boolean(trimmed) && /^[\d.\s-]+$/.test(trimmed) && extractIdentification(trimmed) !== null;
+  const text = normalizeText(content).replace(INVISIBLE, '').trim();
+  if (!text || extractIdentification(text) === null) return false;
+  const rest = text.replace(/[\d\s.,:;#°º*()_/-]+/g, ' ').replace(IDENTIFICATION_WORDS, ' ').trim();
+  return rest === '';
 };
 
-/** Cédula escrita solo con dígitos, como pide el mensaje de validación. */
-export const isIdentificationDigits = (content: unknown): boolean => /^\d{6,12}$/.test(String(content ?? '').trim());
+/** Condición "es_numero"/"validar_cedula": se usa para pedir la cédula, así que acepta lo mismo que cedula_valida. */
+export const isIdentificationDigits = (content: unknown): boolean => isOnlyIdentification(content);
 
 export const isOnlyNumber = (content: unknown): boolean => /^\d+$/.test(String(content ?? '').trim());
 

@@ -6,7 +6,7 @@ import type { MessageDoc } from '../database/documents';
 import type { MessageType } from '../database/schemas';
 import { MongoService } from '../database/mongo.service';
 import { MetaClient } from '../integrations/meta.client';
-import { ProductsService } from '../products/products.service';
+import { flowStateId, ProductsService } from '../products/products.service';
 import { SendMessageDto } from './conversation.dto';
 import { ConversationsService, ConversationSummary } from './conversations.service';
 
@@ -52,7 +52,20 @@ export class OutboundService {
       ...(body.reply_to ? { reply_to: body.reply_to } : {}),
     };
     const updated = await this.conversations.recordOutbound(conversation._id, stored, 'agent');
+    await this.closeBotFlow(conversation);
     return { conversation: updated ?? conversation, message: stored };
+  }
+
+  /**
+   * El asesor intervino: si el cliente iba en un flujo del bot, el flujo se finaliza (como cuando escribe "asesor") y
+   * el bot deja de responderle hasta que arranque otro flujo.
+   */
+  private async closeBotFlow(conversation: ConversationSummary): Promise<void> {
+    const productId = conversation.product_id ?? (await this.products.defaultProduct())?._id ?? null;
+    await this.mongo.flowUserStates.updateOne(
+      { _id: flowStateId(conversation.phone, productId), status: { $in: ['active', 'waiting_agent'] } },
+      { $set: { status: 'closed', update_at: new Date() } },
+    );
   }
 
   private async build(body: SendMessageDto): Promise<{ payload: Record<string, unknown>; message: Omit<MessageDoc, 'message_id' | 'timestamp' | 'sender'> }> {
