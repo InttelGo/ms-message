@@ -1,5 +1,7 @@
 import { Transform, Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayNotEmpty,
   IsArray,
   IsBoolean,
   IsIn,
@@ -96,6 +98,16 @@ export class MessageSearchQuery extends MessagesQuery {
   @IsNotEmpty()
   @MaxLength(100)
   query: string;
+}
+
+/** Teléfonos que cambiaron en ms-service (con o sin indicativo). */
+export class RefreshPhonesDto {
+  @IsArray()
+  @ArrayNotEmpty()
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  @MaxLength(30, { each: true })
+  phones!: string[];
 }
 
 export class UpdateConversationDto {

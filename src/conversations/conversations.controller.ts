@@ -32,6 +32,7 @@ import {
   ProcessSearchDto,
   RedirectDto,
   SendMessageDto,
+  RefreshPhonesDto,
   UpdateConversationDto,
 } from './conversation.dto';
 import { ConversationsService } from './conversations.service';
@@ -60,6 +61,13 @@ export class ConversationsController {
   @Get('status')
   status(@Query() query: ConversationStatusQuery) {
     return this.conversations.status(query);
+  }
+
+  /** ms-service avisa que cambiaron estos teléfonos: { phones: ["3001112233", ...] }. */
+  @Post('phones/refresh')
+  @HttpCode(200)
+  refreshPhones(@Body() body: RefreshPhonesDto) {
+    return this.conversations.refreshPhones(body.phones);
   }
 
   @Get(':id')

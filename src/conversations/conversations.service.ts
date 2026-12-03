@@ -11,7 +11,7 @@ import type { AreaRef, ConversationDoc, MessageDoc, ProductDoc, Sender } from '.
 import { MongoService } from '../database/mongo.service';
 import { MetaClient } from '../integrations/meta.client';
 import { NotificationClient } from '../integrations/notification.client';
-import { digits } from '../integrations/phone';
+import { digits, toWaId } from '../integrations/phone';
 import { ServiceClient, ServiceSummary } from '../integrations/service.client';
 import { UserClient } from '../integrations/user.client';
 import { ProductsService } from '../products/products.service';
@@ -298,6 +298,41 @@ export class ConversationsService {
     const current = await this.summary(id);
     await this.lookupService(current._id, current.phone, true);
     return this.get(id);
+  }
+
+  /**
+   * Un teléfono se creó, cambió o se quitó en ms-service: vuelve a buscar el servicio de todas las conversaciones de
+   * esos números. Un mismo número puede tener chat en varios productos (Ventas, Soporte…), así que se revisan todos.
+   */
+  async refreshPhones(phones: unknown[]): Promise<{ phones: string[]; updated: number; conversations: RefreshedConversation[] }> {
+    const country = this.config.chat.country_code;
+    const waIds = [...new Set((phones ?? []).map((phone) => toWaId(phone, country)).filter((id): id is string => !!id))];
+    if (waIds.length === 0) throw new BadRequest('Envía al menos un teléfono válido');
+    // Las conversaciones guardan el wa_id (con indicativo); las migradas pueden haber quedado con el número local.
+    const local = waIds.filter((id) => country && id.startsWith(country)).map((id) => id.slice(country.length));
+    const found = await this.mongo.conversations
+      .find({ phone: { $in: [...waIds, ...local] } }, { projection: { _id: 1, phone: 1, product_id: 1, service_id: 1, name: 1 } })
+      .toArray();
+    const conversations: RefreshedConversation[] = [];
+    for (const conversation of found) {
+      const before = conversation.service_id ?? null;
+      const lookup = await this.findServices(conversation.phone);
+      const changes: Partial<ConversationDoc> = { service_ids: lookup.service_ids };
+      if (!before || !lookup.service_ids.includes(before)) changes.service_id = lookup.service_id;
+      // Si antes no tenía servicio, el chat toma el nombre del cliente (como al crearlo).
+      if (!before && lookup.service_id && lookup.name) changes.name = lookup.name;
+      await this.mongo.conversations.updateOne({ _id: conversation._id }, { $set: { ...changes, update_at: new Date() } });
+      const updated = await this.summary(conversation._id);
+      this.realtime.broadcast(SERVER_EVENTS.CONVERSATION_UPDATED, { conversation: updated, area_id: updated.area_id });
+      conversations.push({
+        id: String(conversation._id),
+        phone: conversation.phone,
+        product_id: conversation.product_id ? String(conversation.product_id) : null,
+        service_id: updated.service_id ?? null,
+        service_ids: updated.service_ids ?? [],
+      });
+    }
+    return { phones: waIds, updated: conversations.length, conversations };
   }
 
   /** Pasa la conversación a otra área. El mensaje guarda solo el área destino y el contenido. */
@@ -637,4 +672,12 @@ export class ConversationsService {
       ])
       .toArray();
   }
+}
+
+export interface RefreshedConversation {
+  id: string;
+  phone: string;
+  product_id: string | null;
+  service_id: number | null;
+  service_ids: number[];
 }
