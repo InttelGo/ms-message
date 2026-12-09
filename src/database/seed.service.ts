@@ -5,6 +5,8 @@ import { AUTO_MESSAGE_DEFAULTS } from '../bot/auto-message-keys';
 import { MongoService } from './mongo.service';
 import { QUICK_RESPONSES } from './quick-responses.seed';
 import { FLOWS } from './flows.seed';
+import { CAMPAIGN_VARIABLES } from './campaign-variables.seed';
+import { campaignTemplates } from './campaign-templates.seed';
 import { prepareGraphForSave } from '../flows/flow-graph';
 
 /**
@@ -37,7 +39,7 @@ const AREAS = [
 
 /**
  * Con APP_SEED=true crea las áreas, los mensajes automáticos que el bot necesita y las respuestas rápidas de los
- * asesores, si no existen. Lo que ya existe no se toca (un asesor pudo editar su respuesta).
+ * asesores y las plantillas de WhatsApp, si no existen. Lo que ya existe no se toca (un asesor pudo editar su respuesta).
  */
 @Injectable()
 export class SeedService implements OnApplicationBootstrap {
@@ -87,6 +89,63 @@ export class SeedService implements OnApplicationBootstrap {
             icon: message.icon,
             content: message.content,
             actions: message.actions,
+            create_at: now,
+            create_by: null,
+            update_at: null,
+            update_by: null,
+            delete_at: null,
+          },
+        },
+        { upsert: true },
+      );
+      created += result.upsertedCount;
+    }
+    // Variables de campaña con los datos del servicio y de su cliente (no se tocan las que ya existen por nombre).
+    for (const variable of CAMPAIGN_VARIABLES) {
+      const result = await this.mongo.campaignVariables.updateOne(
+        { name: variable.name, delete_at: null },
+        {
+          $setOnInsert: {
+            component: 'body',
+            position: 0,
+            origin_type: variable.origin_type ?? 'service',
+            origin_field: variable.origin_field,
+            default_value: variable.default_value,
+            description: variable.description,
+            create_at: now,
+            create_by: null,
+            update_at: null,
+            update_by: null,
+          },
+        },
+        { upsert: true },
+      );
+      created += result.upsertedCount;
+    }
+    // Plantillas de WhatsApp (por nombre e idioma; las que ya existen no se tocan). Van después de las variables.
+    for (const template of campaignTemplates(this.config.seed_verification_url)) {
+      const variable_ids: ObjectId[] = [];
+      for (const name of template.variables) {
+        const variable = await this.mongo.campaignVariables.findOne({ name, delete_at: null });
+        if (variable) variable_ids.push(variable._id);
+        else this.log.warn(`Siembra: la plantilla ${template.name} usa la variable "${name}", que no existe`);
+      }
+      const result = await this.mongo.campaignTemplates.updateOne(
+        { name: template.name, language: template.language },
+        {
+          $setOnInsert: {
+            name: template.name,
+            language: template.language,
+            meta_template_id: null,
+            category: template.category,
+            status: template.status,
+            rejection_reason: null,
+            header_type: template.header_type,
+            header_text: template.header_text,
+            body_text: template.body_text,
+            footer_text: template.footer_text,
+            buttons: template.buttons,
+            variable_ids,
             create_at: now,
             create_by: null,
             update_at: null,

@@ -110,6 +110,36 @@ export class MetaClient {
     return String(data.id);
   }
 
+  /**
+   * Sube un archivo con la API de subida reanudable de la app (META_APP_ID) y devuelve el handle que pide
+   * Meta como ejemplo (`header_handle`) al crear una plantilla con encabezado de imagen.
+   */
+  async uploadTemplateExample(file: { buffer: Buffer; mimetype: string; name: string }): Promise<string> {
+    const appId = this.config.meta.app_id?.trim();
+    if (!this.configured || !appId) {
+      throw new ApiException(503, 'META_NOT_CONFIGURED', 'Falta META_APP_ID para subir la imagen de ejemplo de la plantilla');
+    }
+    const params = new URLSearchParams({ file_name: file.name, file_length: String(file.buffer.length), file_type: file.mimetype });
+    const session = await this.request(`/${encodeURIComponent(appId)}/uploads?${params}`, { method: 'POST' });
+    if (!session?.id) throw new BadGateway('Meta no abrió la subida del archivo');
+    let response: Response;
+    try {
+      response = await fetch(`${this.config.meta.graph_url}/${session.id}`, {
+        method: 'POST',
+        headers: { Authorization: `OAuth ${this.config.meta.token}`, file_offset: '0' },
+        body: new Uint8Array(file.buffer),
+        signal: AbortSignal.timeout(60000),
+      });
+    } catch {
+      throw new BadGateway('WhatsApp (Meta) no responde');
+    }
+    const data: any = await response.json().catch(() => null);
+    if (!response.ok || !data?.h) {
+      throw new BadGateway(data?.error?.message || 'Meta no devolvió el handle de la imagen');
+    }
+    return String(data.h);
+  }
+
   /** Descarga un archivo de Meta. Meta borra los archivos con el tiempo: entonces responde 410. */
   async downloadMedia(mediaId: string): Promise<MediaDownload> {
     let info: any;

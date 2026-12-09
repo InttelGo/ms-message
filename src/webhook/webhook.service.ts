@@ -52,7 +52,7 @@ export class WebhookService {
           if (!status) continue;
           result.statuses++;
           await this.conversations.applyStatus(status.message_id, status.status, status.error).catch((error) => this.fail(result, error));
-          await this.campaigns.applyStatus(status.message_id, status.status, status.error).catch((error) => this.fail(result, error));
+          await this.campaigns.applyStatus(status.message_id, status.status, status.error_detail, status.timestamp).catch((error) => this.fail(result, error));
         }
         const contacts: any[] = value.contacts ?? [];
         const incoming: any[] = value.messages ?? [];
@@ -77,6 +77,17 @@ export class WebhookService {
             const stored = await this.conversations.receive({ product: product!, wa_id: waId, profile_name: profileName, message: parsed.message });
             if (!stored) continue;
             result.messages++;
+            // ¿Responde a una campaña? (cita la plantilla, reacciona a ella o escribe dentro de la ventana).
+            await this.campaigns
+              .applyInbound({
+                product_id: product!._id,
+                wa_id: waId,
+                message_id: String(message.id),
+                content: parsed.message.content ?? '',
+                context_id: message.context?.id ?? message.reaction?.message_id ?? null,
+                timestamp: new Date(parsed.message.timestamp),
+              })
+              .catch((error) => this.log.warn(`Respuesta de campaña (${waId}): ${error.message}`));
             if (parsed.run_bot && this.bot.enabledFor(product!)) {
               // El bot corre aparte: el webhook responde rápido y Meta no reintenta.
               void this.bot

@@ -211,6 +211,17 @@ export class SendMessageDto {
   @IsString({ each: true })
   parameters?: string[];
 
+  /** {{n}} del encabezado de texto de la plantilla. */
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  header_parameters?: string[];
+
+  /** Valor del {{1}} de cada botón URL dinámico, por índice del botón: `{ "0": "abc" }`. */
+  @IsOptional()
+  @IsObject()
+  button_parameters?: Record<string, string>;
+
   /** Plantilla armada a mano (formato de la Cloud API). */
   @IsOptional()
   @ValidateNested()

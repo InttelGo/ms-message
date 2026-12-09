@@ -24,7 +24,7 @@ Lo que no es de este dominio se consulta por HTTP:
 - **Procesos del cliente**: tickets (ms-ticket) y tareas (ms-work) del servicio de la conversación.
 - **Áreas**, **mensajes automáticos**, **estados del mapa de nodos**: catálogos con baja lógica.
 - **Flujos** (React Flow) y **estado del cliente en el flujo**; el **bot** responde fuera de horario, arranca el flujo cuyo `regex_key` coincide, avanza por botones y condiciones, y en `link_pago_generado` busca las facturas de ComboPay por cédula y envía cada una con un botón "Paga tu factura aquí" que abre `COMBOPAY_BASE_URL/NO_FACTURA`.
-- **Campañas**: plantillas (crear y enviar a revisión de Meta, o sincronizar desde Meta), variables, categorías (audiencias), campañas con programación y tope diario, destinatarios con su estado de entrega (enviado, entregado, leído, fallido).
+- **Campañas**: plantillas (crear y enviar a revisión de Meta, o sincronizar desde Meta), variables, categorías (audiencias), campañas con programación y tope diario, destinatarios con su estado (sin confirmar, no le llegó con el motivo, le llegó, lo vio, respondió).
 - **Socket.IO**: mensajes en tiempo real, presencia y "escribiendo".
 
 ## Qué queda afuera
@@ -47,6 +47,12 @@ Lo que no es de este dominio se consulta por HTTP:
 **Estados de entrega.** Los `statuses` del webhook actualizan `status` del mensaje (`sent`, `delivered`, `read`, `failed`) y, si el mensaje es de una campaña, el destinatario y los totales (cada destinatario cuenta una sola vez por estado).
 
 **Bot.** Corre aparte del webhook (el webhook responde de inmediato). Fuera de horario manda `ausencia` una vez. En horario arranca el primer flujo activo cuyo `regex_key` coincide (los distintos a `flujo_principal` van primero) y sigue los botones (`action_id`) o la condición del nodo (`identification_valid`, `valid_number`, `plan_number_1_10`; salidas `si` / `no`). Un automessage sin salidas termina el flujo y el cliente queda `waiting_agent`. Variables: link de pago `{{nombre}}`, `{{cedula}}`, `{{telefono}}`, `{{titulo_links}}`, `{{links}}` (también los nombres viejos `{{name}}`, `{{identification}}`, `{{phone}}`, `{{links_title}}`); cobertura `{{plan}}` y `{{direccion}}`; `solicitud_asesor` `{{problema}}`. Una nota de voz llega al bot como el texto `Audio recibido` y la atiende el flujo `audio_no_soportado` (regex `^audio recibido$`). Un flujo de una sola respuesta (un mensaje terminal sin salidas) responde sin cambiar el paso en que iba el cliente y no se repite si fue lo último que mandó el bot.
+
+**Métricas de campañas.** Cada destinatario queda en un solo estado, el más avanzado: `pending` (sin enviar) → `sent` (Meta lo aceptó pero WhatsApp no confirma la entrega) → `delivered` (le llegó, no lo ha visto) → `read` (lo vio y no respondió) → `replied` (respondió). `failed` es "no le llegó", con `error_code` de Meta y `error_reason` legible (131026 sin WhatsApp, 131049 límite de marketing de Meta, 131050 dejó de recibir marketing…). Los eventos repetidos o desordenados no bajan el estado ni cuentan dos veces; si Meta avisa antes de que se guarde el wamid del envío, el evento espera en `campaign_status_buffer` (1 h) y se aplica al guardarlo. **Respuesta**: un mensaje del cliente que cita la plantilla (o reacciona a ella) o que llega desde el mismo número de la empresa dentro de `CAMPAIGN_REPLY_WINDOW_HOURS` (72) tras el envío; responder implica recibido y leído (los clientes con las confirmaciones de lectura apagadas nunca mandan `read`, así que "solo lo vio" puede quedarse corto para ellos).
+
+**Audiencia.** Los envíos masivos solo van a los teléfonos de los servicios (por `service_ids` o `filters` de ms-service). Las categorías ya no aceptan teléfonos sueltos; los que tengan categorías viejas se ignoran.
+
+**Encabezados.** Solo plantillas sin encabezado, con texto o con imagen (`NONE`, `TEXT`, `IMAGE`). La imagen (JPG o PNG ≤ 5 MB) se guarda en `CAMPAIGN_MEDIA_DIRECTORY`: la de la plantilla sirve de ejemplo al enviarla a revisión (subida reanudable con `META_APP_ID`) y de imagen por defecto; cada campaña puede tener la suya. Al enviar, WhatsApp acepta la imagen como `link` (URL pública **HTTPS** que Meta descarga) o como `id` de un archivo subido a `/{phone_number_id}/media`: como nuestras imágenes no están en una URL pública, ms-message la sube a Meta una vez por número y reutiliza el `media_id` (vence a los 30 días; se renueva a los 25). Si la campaña trae `header_media_url` (link https público) se envía ese link.
 
 **Campañas.** `draft` → `start` arma los destinatarios (únicos por teléfono) y la deja `scheduled` (si `program_at` es futuro) o `running`. Cada `CAMPAIGN_TICK_MS` el worker envía hasta `CAMPAIGN_BATCH_SIZE` por campaña respetando `daily_shipping_rate` (día de Bogotá). Sin pendientes queda `completed`. `pause`, `resume` y `cancel` (los pendientes pasan a `skipped`). Si el cliente ya tiene chat, la plantilla enviada queda en su conversación.
 
@@ -212,6 +218,7 @@ Ruta base: `/api/v1/message/conversations`.
 | `GET` | `/{id}/messages` | mensajes paginados y quién está escribiendo |
 | `GET` | `/{id}/messages/search` | buscar en los mensajes |
 | `POST` | `/{id}/messages` | enviar |
+| `GET` | `/{id}/templates/{template_id}` | plantilla aprobada lista para enviar aquí, con las variables llenas con los datos del cliente |
 | `PUT` | `/{id}/messages/read` | marcar todo como leído |
 | `PUT` | `/{id}/messages/{message_id}` | marcar un mensaje como leído o no leído |
 | `POST` | `/{id}/media` | subir un archivo a Meta (**multipart**) |
@@ -277,6 +284,8 @@ Query `query` (**obligatorio**), `skip`, `limit`. Respuesta: página de mensajes
 | body | `file_name` | texto | nombre del documento |
 | body | `location` | `{ latitude, longitude, name?, address? }` | en `location` |
 | body | `template_id` + `parameters` | id + lista de texto | plantilla aprobada de campañas y sus `{{n}}` del cuerpo |
+| body | `header_parameters` | lista de texto | `{{n}}` del encabezado de texto |
+| body | `button_parameters` | `{ "<índice>": texto }` | `{{1}}` de cada botón URL dinámico |
 | body | `template` | `{ name, language, components? }` | plantilla armada a mano |
 | body | `reply_to` | wamid | responder citando |
 
@@ -289,6 +298,12 @@ Content-Type: application/json
 ```
 
 Respuesta: `201` con `{ conversation, message }`. Emite `message:created` con `origin: "agent"`.
+
+**Plantillas.** Si con `template_id` falta alguno de `parameters`, `header_parameters` o `button_parameters`, se usan los valores de las variables de la plantilla con los datos del servicio de la conversación (lo mismo que devuelve `GET /{id}/templates/{template_id}`). Los valores vacíos van como `-` (Meta los rechaza). Una plantilla con imagen en el encabezado usa la imagen guardada en la plantilla. El mensaje guarda `template: { id, name, language, preview }`, con `preview` = `{ header, body, footer, buttons }` ya llenos, para mostrarlo en el chat como lo vio el cliente; las plantillas de campañas y del envío directo también lo guardan.
+
+#### `GET /{id}/templates/{template_id}` — preparar una plantilla
+
+Devuelve `{ template_id, name, language, header_type, header_text, body_text, footer_text, buttons, image_url, parameters: { header, body, buttons }, labels: { header, body, buttons } }`: los textos de la plantilla, los valores de cada `{{n}}` llenos con los datos del cliente (o el valor por defecto de la variable) y el nombre de la variable de cada hueco para rotular los campos. Plantilla no aprobada: `400`.
 
 #### `POST /{id}/media` — subir archivo (multipart)
 
@@ -415,23 +430,39 @@ Conversaciones: `GET /conversations` y `GET /conversations/status` aceptan `prod
 | Método | Ruta | Resumen |
 | --- | --- | --- |
 | `GET` | `/`, `POST /search` | listar / buscar (`name`, `language`, `category`, `status`, `header_type`, `body_text`, `meta_template_id`) |
-| `GET` | `/select` | solo aprobadas: `{ value, label, language, parameters }` |
+| `GET` | `/select` | aprobadas con encabezado `NONE`, `TEXT` o `IMAGE`: `{ value, label, language, parameters, header_type, has_image }` |
+| `GET` | `/{id}/preview` | cómo se verá: `{ header: { type, text? , image_url?, source? }, body, footer, buttons }` con los valores por defecto de las variables |
+| `POST` | `/{id}/header-image` | guarda la imagen del encabezado (multipart `file`, JPG/PNG ≤ 5 MB; solo `header_type: IMAGE`) |
+| `GET` / `DELETE` | `/{id}/header-image` | ver (binario) / quitar la imagen guardada |
 | `POST` | `/sync` | trae de Meta todas las plantillas de `META_WABA_ID` → `{ created, updated, total }` |
 | `GET` | `/{id}` | plantilla con sus `variables` |
 | `POST` | `/` | crear local (`status: "LOCAL"`) |
-| `POST` | `/{id}/submit` | enviar a revisión de Meta (`PENDING`). Las de encabezado multimedia se crean en Meta y se sincronizan |
+| `POST` | `/{id}/submit` | enviar a revisión de Meta (`PENDING`). Con encabezado de imagen exige la imagen guardada y `META_APP_ID`. Los botones URL con `{{1}}` llevan su `example` (Meta lo exige) |
+| `POST` | `/send` | envía una plantilla `APPROVED` a **un solo número** con los valores que llegan (sin grupos ni variables). Body: `template` (id o nombre), `language?`, `phone`, `header?: string[]`, `body?: string[]`, `buttons?: { "<índice del botón>": "valor" }`, `product_id?`. `X-User-Id` obligatorio. Faltan valores, sin aprobar o teléfono inválido: `400`; Meta lo rechaza: `502`. Un valor vacío va como `-`. Si el cliente ya tiene chat, queda ahí. Responde `{ message_id, to, template }`. Lo usa ms-verification para mandar el enlace de verificación |
 | `PUT` | `/{id}` | aprobada o pendiente: solo `variable_ids` |
 | `DELETE` | `/{id}` | `409` si una campaña en curso la usa |
 
-Body: `name` (`^[a-z0-9_]+$`, **obligatorio**), `language` (`es`), `category` (`MARKETING`, `UTILITY`, `AUTHENTICATION`, **obligatorio**), `header_type` (`NONE`, `TEXT`, `IMAGE`, `VIDEO`, `DOCUMENT`), `header_text`, `body_text` (**obligatorio**, con `{{1}}`, `{{2}}`…), `footer_text`, `buttons` (`[{ type: QUICK_REPLY | URL | PHONE_NUMBER, text, url?, phone_number? }]`), `variable_ids`.
+Body: `name` (`^[a-z0-9_]+$`, **obligatorio**), `language` (`es`), `category` (`MARKETING`, `UTILITY`, `AUTHENTICATION`, **obligatorio**), `header_type` (`NONE`, `TEXT`, `IMAGE`; las sincronizadas de Meta con `VIDEO`, `DOCUMENT` o `LOCATION` no se pueden usar en campañas), `header_text`, `body_text` (**obligatorio**, con `{{1}}`, `{{2}}`…), `footer_text`, `buttons` (`[{ type: QUICK_REPLY | URL | PHONE_NUMBER, text, url?, phone_number? }]`), `variable_ids`.
 
 #### Variables — `/api/v1/message/campaigns/variables`
 
-`GET /`, `GET /select`, `POST /search`, `GET /{id}`, `POST /`, `PUT /{id}`, `DELETE /{id}` (`409` si una plantilla la usa). Body: `component` (`header`, `body`, `button`), `name` (único), `position`, `origin_type` (`static`, `service`, `client`, `recipient`), `origin_field` (obligatorio salvo `static`), `default_value` (obligatorio en `static`), `description`.
+`GET /`, `GET /select`, `POST /search`, `GET /{id}`, `POST /`, `PUT /{id}`, `DELETE /{id}` (`409` si una plantilla la usa). Body: `name` (único), `origin_type` (`static`, `service`, `client`, `recipient`, `request`), `origin_field` (obligatorio salvo `static`), `default_value` (obligatorio en `static`), `description`; `component` y `position` son opcionales y solo los usan plantillas viejas.
+
+Una variable sirve en cualquier `{{n}}` y en cualquier plantilla: la plantilla guarda `variable_ids` en el orden de sus huecos (los `{{n}}` del encabezado de texto, los del cuerpo y luego los botones URL con `{{1}}`). Si el número de variables no coincide con los huecos se usa el `component` y la `position` de cada variable.
+
+Con `APP_SEED=true` se siembran (si no existe otra con el mismo nombre) las variables del servicio, con `origin_type: service`: `cliente_nombre` (`client.full_name`, el nombre del cliente desde el servicio), `cliente_identificacion`, `servicio_id`, `servicio_codigo` (1C0050), `servicio_numero`, `servicio_direccion`, `servicio_complemento`, `servicio_barrio`, `servicio_mac`, `servicio_fecha_instalacion`, `servicio_estado`, `servicio_tipo`, `servicio_plan_megas` y `servicio_plan_tipo`. Un dato vacío usa `default_value` o `-`.
+
+También se siembran `verificacion_nombre` (`name`), `verificacion_titulo` (`title`) y `verificacion_token` (`token`), las tres con `origin_type: request`. `request` significa que el valor lo manda quien llama a `POST /templates/send`; aquí es ms-verification, con el nombre de quien firma, qué firma (título del formato o "Venta #N") y el token del enlace en el botón URL. Su `default_value` es solo el ejemplo que ve Meta al revisar la plantilla. Una campaña no puede iniciar con una plantilla que use variables `request` (`400`), porque no tendría el valor.
+
+Con `APP_SEED=true` también se siembran las plantillas que hay hoy (`src/database/campaign-templates.seed.ts`), por nombre e idioma, si no existen:
+- `verificacion_identidad` (`es`): queda `LOCAL`, con sus tres variables y el botón URL de `SEED_VERIFICATION_URL` (`https://<dominio de proxy-meta>/v1/verificacion/public/{{1}}`). En una cuenta nueva se manda a revisión con **Enviar a Meta**.
+- `hello_world` (`en_US`): queda `APPROVED`. Es la plantilla de ejemplo que Meta crea en todas las cuentas.
+
+No se siembra `meta_template_id`, porque cada cuenta (WABA) tiene sus propios ids: **Sincronizar** los trae sin borrar las variables asociadas.
 
 #### Categorías (audiencias) — `/api/v1/message/campaigns/categories`
 
-`GET /`, `GET /select`, `POST /search`, `GET /{id}`, `GET /{id}/audience?limit=50` (destinatarios que saldrían hoy y el total), `POST /`, `PUT /{id}`, `DELETE /{id}`. Body: `name` (único), `description`, `service_ids` (se usan los teléfonos de esos servicios), `phones` (carga de números, con o sin indicativo), `filters` (filtros de `POST /api/v1/service/search` de ms-service, p. ej. `[{ "column": "status_id", "value": 1 }]`). Al menos uno de los tres.
+`GET /`, `GET /select`, `POST /search`, `GET /{id}`, `GET /{id}/audience?limit=50` (destinatarios que saldrían hoy y el total), `POST /`, `PUT /{id}`, `DELETE /{id}`. Body: `name` (único), `description`, `service_ids` (se usan los teléfonos de esos servicios), `filters` (filtros de `POST /api/v1/service/search` de ms-service, p. ej. `[{ "column": "status_id", "value": 1 }]`). Al menos uno de los dos. `phones` ya no se acepta (`400`).
 
 #### Campañas — `/api/v1/message/campaigns`
 
@@ -439,15 +470,18 @@ Body: `name` (`^[a-z0-9_]+$`, **obligatorio**), `language` (`es`), `category` (`
 | --- | --- | --- |
 | `GET` | `/`, `POST /search` | listar / buscar (`name`, `status`, `program_at`, `template_id`, `category_ids`, `init_at`, `end_at`, auditoría) |
 | `GET` | `/{id}` | campaña con `template`, `categories` y `total_pending` |
-| `GET` | `/{id}/stats` | destinatarios por estado |
-| `GET` | `/{id}/recipients`, `POST /{id}/recipients/search` | destinatarios (`phone`, `name`, `service_id`, `status`, `message_id`, `error`, fechas) |
+| `GET` | `/{id}/stats` | por estado + `summary { not_delivered, unconfirmed, delivered, read, replied, pending, skipped }`, `rates { delivered, read, replied }` (%) y `failure_reasons [{ code, reason, total }]` |
+| `GET` | `/{id}/recipients`, `POST /{id}/recipients/search` | destinatarios (`phone`, `name`, `service_id`, `status`, `message_id`, `error`, `error_code`, `error_reason`, `reply`, `sent_at`, `delivered_at`, `read_at`, `replied_at`, `failed_at`); filtra por cualquiera, p. ej. `status = failed` (no le llegó), `read` (solo lo vio), `replied` |
+| `GET` | `/{id}/preview?recipient=` | cómo le llega a un destinatario (id o teléfono; vacío: el primero o, en borrador, el primer servicio de las categorías), con sus datos reales y `recipient { phone, name, service_id }` |
+| `POST` | `/{id}/header-image` | imagen propia de la campaña (multipart `file`); sin ella se usa la de la plantilla |
+| `GET` / `DELETE` | `/{id}/header-image` | la imagen que se enviará / quitar la propia |
 | `POST` | `/` | crear en `draft` |
 | `PUT` | `/{id}` | `draft`: todo; `scheduled`/`paused`: nombre, descripción, `program_at`, `daily_shipping_rate`, `header_media_url` |
 | `DELETE` | `/{id}` | no se puede si está `running` |
 | `POST` | `/{id}/start` | arma destinatarios y queda `scheduled` o `running`. La plantilla debe estar `APPROVED` |
 | `POST` | `/{id}/pause`, `/{id}/resume`, `/{id}/cancel` | |
 
-Body: `name`, `description`, `template_id`, `category_ids`, `program_at` (ISO), `daily_shipping_rate`, `header_media_url` (obligatorio al iniciar si la plantilla tiene encabezado multimedia). Emite `campaign:updated`.
+Body: `name`, `description`, `template_id`, `category_ids`, `program_at` (ISO), `daily_shipping_rate`, `header_media_url` (opcional, link público `https://` de la imagen). Para iniciar una plantilla con imagen hace falta el link, la imagen de la campaña o la de la plantilla. La campaña devuelve `total_replied` además de los demás totales. Emite `campaign:updated`.
 
 ---
 

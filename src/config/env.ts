@@ -31,6 +31,8 @@ export interface AppConfig {
   port: number;
   timezone: string;
   seed: boolean;
+  /** Enlace del botón de la plantilla verificacion_identidad que se siembra ({{1}} = token). */
+  seed_verification_url: string;
   cors_origins: string[];
   mongo: { url: string; database: string };
   services: { service_url: string; user_url: string; ticket_url: string; work_url: string; timeout_ms: number };
@@ -42,6 +44,8 @@ export interface AppConfig {
     waba_id: string;
     verify_token: string;
     app_secret: string;
+    /** App de Meta: con ella se sube la imagen de ejemplo de las plantillas con encabezado de imagen. */
+    app_id: string;
     send_read_receipts: boolean;
   };
   chat: {
@@ -53,7 +57,15 @@ export interface AppConfig {
     bot_enabled: boolean;
     ticket_origin_id: number | null;
   };
-  campaigns: { tick_ms: number; batch_size: number; worker_enabled: boolean };
+  campaigns: {
+    tick_ms: number;
+    batch_size: number;
+    worker_enabled: boolean;
+    /** Carpeta donde se guardan las imágenes de encabezado de plantillas y campañas. */
+    media_directory: string;
+    /** Horas después del envío en que un mensaje del cliente cuenta como respuesta a la campaña. */
+    reply_window_hours: number;
+  };
   notifications: { url: string; conversation_groups: string[] };
 }
 
@@ -64,6 +76,7 @@ export function readConfig(): AppConfig {
     port: int('PORT', 8041),
     timezone: text('TIMEZONE', 'America/Bogota'),
     seed: bool('APP_SEED', true),
+    seed_verification_url: text('SEED_VERIFICATION_URL', 'http://localhost:8040/v1/verificacion/public/{{1}}'),
     cors_origins: text('CORS_ORIGINS', 'http://localhost:5173')
       .split(',')
       .map((origin) => origin.trim())
@@ -87,6 +100,7 @@ export function readConfig(): AppConfig {
       waba_id: text('META_WABA_ID'),
       verify_token: text('META_VERIFY_TOKEN'),
       app_secret: text('META_APP_SECRET'),
+      app_id: text('META_APP_ID'),
       send_read_receipts: bool('META_SEND_READ_RECEIPTS', true),
     },
     chat: {
@@ -102,6 +116,8 @@ export function readConfig(): AppConfig {
       tick_ms: int('CAMPAIGN_TICK_MS', 60000),
       batch_size: int('CAMPAIGN_BATCH_SIZE', 50),
       worker_enabled: bool('CAMPAIGN_WORKER_ENABLED', true),
+      media_directory: text('CAMPAIGN_MEDIA_DIRECTORY', 'data/campaigns'),
+      reply_window_hours: int('CAMPAIGN_REPLY_WINDOW_HOURS', 72),
     },
     notifications: {
       url: url('MS_NOTIFICATIONS_URL', ''),

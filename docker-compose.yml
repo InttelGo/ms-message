@@ -6,6 +6,7 @@ services:
     environment:
       APP_ENV: ${APP_ENV:-development}
       APP_SEED: ${APP_SEED:-true}
+      SEED_VERIFICATION_URL: ${SEED_VERIFICATION_URL:-http://localhost:8040/v1/verificacion/public/{{1}}}
       TIMEZONE: ${TIMEZONE:-America/Bogota}
       PORT: 8041
       MONGO_URL: mongodb://mongo:27017
@@ -20,6 +21,7 @@ services:
       META_WABA_ID: ${META_WABA_ID:-}
       META_VERIFY_TOKEN: ${META_VERIFY_TOKEN:-}
       META_APP_SECRET: ${META_APP_SECRET:-}
+      META_APP_ID: ${META_APP_ID:-}
       DEFAULT_AREA_KEY: ${DEFAULT_AREA_KEY:-general}
       PHONE_COUNTRY_CODE: ${PHONE_COUNTRY_CODE:-57}
       CHAT_SCHEDULE_FILE: config/chat-schedule.json
@@ -28,11 +30,14 @@ services:
       TICKET_ORIGIN_ID: ${TICKET_ORIGIN_ID:-}
       CAMPAIGN_TICK_MS: ${CAMPAIGN_TICK_MS:-60000}
       CAMPAIGN_BATCH_SIZE: ${CAMPAIGN_BATCH_SIZE:-50}
+      CAMPAIGN_MEDIA_DIRECTORY: /app/data/campaigns
+      CAMPAIGN_REPLY_WINDOW_HOURS: ${CAMPAIGN_REPLY_WINDOW_HOURS:-72}
     ports:
       - "8041:8041"
     volumes:
       - ./config:/app/config:ro
       - combopay:/app/data/combopay
+      - campaigns:/app/data/campaigns
     extra_hosts:
       - "host.docker.internal:host-gateway"
     depends_on:
@@ -56,3 +61,4 @@ services:
 volumes:
   mongo_data:
   combopay:
+  campaigns:

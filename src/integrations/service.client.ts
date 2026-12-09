@@ -78,6 +78,12 @@ export class ServiceClient {
     throw new BadRequest(`La audiencia supera ${PAGE * MAX_PAGES} servicios; usa filtros más específicos`);
   }
 
+  /** Primeros `limit` servicios que cumplen los filtros (muestras, p. ej. la vista previa de una campaña). */
+  async sample(filters: unknown[], limit: number): Promise<ServiceSummary[]> {
+    const data = await this.search(filters, 0, Math.max(1, Math.min(limit, PAGE)), 'asc');
+    return (data?.services ?? []).map(toService);
+  }
+
   private search(filters: unknown[], skip: number, limit: number, order: 'asc' | 'desc'): Promise<any> {
     return callService('ms-service', `${this.config.services.service_url}/api/v1/service/search`, {
       method: 'POST',

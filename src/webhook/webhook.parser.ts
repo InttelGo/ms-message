@@ -12,7 +12,12 @@ export interface ParsedIncoming {
 export interface ParsedStatus {
   message_id: string;
   status: 'sent' | 'delivered' | 'read' | 'failed';
+  /** Texto del error (código - título - detalle) para el chat. */
   error: string | null;
+  /** Error estructurado para las métricas de campañas. */
+  error_detail: { code: number | null; title: string | null; details: string | null } | null;
+  /** Hora del evento en WhatsApp. */
+  timestamp: Date | null;
 }
 
 const STORED_TYPES = new Set<string>(MESSAGE_TYPES);
@@ -125,9 +130,15 @@ export function parseIncoming(message: any, waId: string, profileName: string | 
 export function parseStatus(status: any): ParsedStatus | null {
   if (!status?.id || !['sent', 'delivered', 'read', 'failed'].includes(status.status)) return null;
   const error = status.errors?.[0];
+  const code = Number(error?.code);
+  const seconds = Number(status.timestamp);
   return {
     message_id: String(status.id),
     status: status.status,
     error: error ? [error.code, error.title, error.error_data?.details].filter(Boolean).join(' - ') : null,
+    error_detail: error
+      ? { code: Number.isInteger(code) ? code : null, title: error.title ?? error.message ?? null, details: error.error_data?.details ?? null }
+      : null,
+    timestamp: Number.isFinite(seconds) && seconds > 0 ? new Date(seconds * 1000) : null,
   };
 }

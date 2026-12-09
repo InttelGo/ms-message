@@ -1,12 +1,12 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { AnyBulkWriteOperation, Filter, ObjectId } from 'mongodb';
 import { APP_CONFIG, AppConfig } from '../config/env';
-import { BadRequest, Conflict, NotFound } from '../common/exceptions';
-import { toObjectId } from '../common/object-id';
+import { BadGateway, BadRequest, Conflict, NotFound } from '../common/exceptions';
+import { maybeObjectId, toObjectId } from '../common/object-id';
 import { Page, PageQuery, paginate } from '../common/pagination';
 import { AUDIT_COLUMNS, buildFilter, dayRange, SearchFilter } from '../common/search';
 import { ConversationsService } from '../conversations/conversations.service';
-import type { CampaignDoc, CampaignRecipientDoc, CampaignTemplateDoc, CampaignVariableDoc } from '../database/documents';
+import type { CampaignDoc, CampaignRecipientDoc, CampaignTemplateDoc, CampaignVariableDoc, StoredFile, UploadedMedia } from '../database/documents';
 import type { CampaignStatus } from '../database/schemas';
 import { MongoService } from '../database/mongo.service';
 import { MetaClient } from '../integrations/meta.client';
@@ -15,9 +15,12 @@ import { ProductsService } from '../products/products.service';
 import { SERVER_EVENTS } from '../realtime/events';
 import { RealtimeService } from '../realtime/realtime.service';
 import { AudienceService } from './audience.service';
-import { CreateCampaignDto, UpdateCampaignDto } from './campaign.dto';
-import { renderTemplateText, TemplateParameters, templatePayload } from './template-payload';
-import { TemplatesService } from './templates.service';
+import { CreateCampaignDto, SendTemplateDto, UpdateCampaignDto } from './campaign.dto';
+import { deliveryReason, DeliveryError, errorCodeOf } from './delivery-errors';
+import { MediaStorage } from './media.storage';
+import { countParameters, renderPreview, renderTemplateText, TemplateParameters, templatePayload, TemplatePreview, templateSlots } from './template-payload';
+import { toWaId } from '../integrations/phone';
+import { sendableHeader, templateImagePath, TemplatesService } from './templates.service';
 
 const COLUMNS = {
   ...AUDIT_COLUMNS,
@@ -41,12 +44,32 @@ const RECIPIENT_COLUMNS = {
   sent_at: { type: 'date' as const },
   delivered_at: { type: 'date' as const },
   read_at: { type: 'date' as const },
+  replied_at: { type: 'date' as const },
   failed_at: { type: 'date' as const },
+  error_code: { type: 'number' as const },
+  error_reason: { type: 'string' as const },
+  reply: { type: 'string' as const },
 };
 const PAGE = { sortable: ['id', 'name', 'status', 'program_at', 'init_at', 'end_at', 'create_at', 'update_at'], default_sort: 'create_at', default_order: 'desc' as const };
-const RECIPIENT_PAGE = { sortable: ['id', 'phone', 'name', 'status', 'sent_at', 'read_at', 'create_at'], default_sort: 'create_at', default_order: 'asc' as const };
+const RECIPIENT_PAGE = { sortable: ['id', 'phone', 'name', 'status', 'sent_at', 'delivered_at', 'read_at', 'replied_at', 'failed_at', 'error_code', 'create_at'], default_sort: 'create_at', default_order: 'asc' as const };
 const ALIVE: Filter<CampaignDoc> = { delete_at: null };
 const EDITABLE: CampaignStatus[] = ['draft', 'scheduled', 'paused'];
+/** Los media_id de Meta vencen a los 30 días: se vuelven a subir antes. */
+const MEDIA_ID_TTL_MS = 25 * 24 * 60 * 60 * 1000;
+/** Ruta (vía proxy) de la imagen guardada de una campaña. */
+const campaignImagePath = (id: string) => `/campaigns/${id}/header-image`;
+
+/** Un mensaje del cliente que puede ser respuesta a una campaña. */
+export interface InboundForCampaign {
+  product_id: ObjectId;
+  wa_id: string;
+  message_id: string;
+  /** Texto que se guarda como respuesta (texto, botón, "Imagen recibida"…). */
+  content: string;
+  /** wamid citado (el cliente respondió sobre la plantilla) o al que reaccionó. */
+  context_id: string | null;
+  timestamp: Date;
+}
 
 /** Valor de un campo con puntos (`client.full_name`) dentro de los datos del destinatario. */
 export function pick(source: unknown, path: string | null | undefined): string | null {
@@ -56,17 +79,42 @@ export function pick(source: unknown, path: string | null | undefined): string |
   return String(value);
 }
 
-/** Parámetros de la plantilla para un destinatario según el origen de cada variable. */
-export function resolveParameters(variables: CampaignVariableDoc[], recipient: Pick<CampaignRecipientDoc, 'data'>, headerMediaUrl: string | null): TemplateParameters {
-  const params: TemplateParameters = { header: [], body: [], buttons: {}, header_media_url: headerMediaUrl };
+/** Valor de una variable para un destinatario (con el valor por defecto si el dato está vacío). */
+export function variableValue(variable: CampaignVariableDoc, recipient: Pick<CampaignRecipientDoc, 'data'>): string {
   const data = recipient.data ?? {};
+  let value: string | null = null;
+  // Del servicio también se llega al cliente: origin_field `client.full_name`.
+  if (variable.origin_type === 'service') value = pick((data as any).service, variable.origin_field);
+  else if (variable.origin_type === 'client') value = pick((data as any).service?.client, variable.origin_field);
+  else if (variable.origin_type === 'recipient') value = pick(data, variable.origin_field);
+  return value ?? variable.default_value ?? '-';
+}
+
+/**
+ * Parámetros de la plantilla para un destinatario. Las variables (`variable_ids` de la plantilla) van en el orden de
+ * sus huecos (`templateSlots`): así una misma variable sirve en cualquier {{n}} y en cualquier plantilla.
+ * Si no coinciden en número (plantillas viejas), se usa la posición y el componente guardados en cada variable.
+ */
+export function resolveParameters(
+  variables: CampaignVariableDoc[],
+  recipient: Pick<CampaignRecipientDoc, 'data'>,
+  headerMedia: TemplateParameters['header_media'] = null,
+  template?: Pick<CampaignTemplateDoc, 'header_type' | 'header_text' | 'body_text' | 'buttons'>,
+): TemplateParameters {
+  const params: TemplateParameters = { header: [], body: [], buttons: {}, header_media: headerMedia };
+  const slots = template ? templateSlots(template) : [];
+  if (slots.length > 0 && slots.length === variables.length) {
+    slots.forEach((slot, index) => {
+      const text = variableValue(variables[index], recipient);
+      if (slot.component === 'header') params.header!.push(text);
+      else if (slot.component === 'body') params.body!.push(text);
+      else params.buttons![slot.position] = text;
+    });
+    return params;
+  }
   const sorted = [...variables].sort((a, b) => a.position - b.position);
   for (const variable of sorted) {
-    let value: string | null = null;
-    if (variable.origin_type === 'service') value = pick((data as any).service, variable.origin_field);
-    else if (variable.origin_type === 'client') value = pick((data as any).service?.client, variable.origin_field);
-    else if (variable.origin_type === 'recipient') value = pick(data, variable.origin_field);
-    const text = value ?? variable.default_value ?? '-';
+    const text = variableValue(variable, recipient);
     if (variable.component === 'header') params.header!.push(text);
     else if (variable.component === 'body') params.body!.push(text);
     else params.buttons![variable.position] = text;
@@ -87,6 +135,7 @@ export class CampaignsService {
     private readonly conversations: ConversationsService,
     private readonly realtime: RealtimeService,
     private readonly products: ProductsService,
+    private readonly storage: MediaStorage,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -100,7 +149,10 @@ export class CampaignsService {
     const campaign = await this.mongo.campaigns.findOne({ _id: toObjectId(id), delete_at: null });
     if (!campaign) throw new NotFound('La campaña no existe');
     const [template, categories, pending] = await Promise.all([
-      this.mongo.campaignTemplates.findOne({ _id: campaign.template_id }, { projection: { name: 1, language: 1, status: 1, body_text: 1, header_type: 1 } }),
+      this.mongo.campaignTemplates.findOne(
+        { _id: campaign.template_id },
+        { projection: { name: 1, language: 1, status: 1, body_text: 1, header_type: 1, header_text: 1, footer_text: 1, buttons: 1, header_image: 1 } },
+      ),
       this.mongo.campaignCategories.find({ _id: { $in: campaign.category_ids } }, { projection: { name: 1 } }).toArray(),
       this.mongo.campaignRecipients.countDocuments({ campaign_id: campaign._id, status: 'pending' }),
     ]);
@@ -117,6 +169,8 @@ export class CampaignsService {
       status: 'draft',
       program_at: body.program_at ? new Date(body.program_at) : null,
       header_media_url: body.header_media_url?.trim() || null,
+      header_image: null,
+      header_media: [],
       daily_shipping_rate: body.daily_shipping_rate ?? null,
       template_id: template._id,
       product_id: await this.requireProduct(body.product_id),
@@ -126,6 +180,7 @@ export class CampaignsService {
       total_received: 0,
       total_read: 0,
       total_failed: 0,
+      total_replied: 0,
       init_at: null,
       end_at: null,
       create_at: now,
@@ -174,11 +229,22 @@ export class CampaignsService {
     if (current.status !== 'draft') throw new Conflict(`La campaña ya fue iniciada (${current.status})`);
     const template = await this.requireTemplate(current.template_id);
     if (template.status !== 'APPROVED') throw new BadRequest(`La plantilla ${template.name} no está aprobada en Meta (${template.status})`);
-    this.ensureHeaderMedia(template, current.header_media_url);
+    if (!sendableHeader(template.header_type)) {
+      throw new BadRequest(`La plantilla ${template.name} tiene encabezado ${template.header_type}: las campañas solo envían texto o imagen en el encabezado`);
+    }
+    this.ensureHeaderMedia(template, current);
+    const byRequest = await this.mongo.campaignVariables
+      .find({ _id: { $in: template.variable_ids ?? [] }, origin_type: 'request' }, { projection: { name: 1 } })
+      .toArray();
+    if (byRequest.length) {
+      throw new BadRequest(
+        `La plantilla ${template.name} usa variables que envía otro sistema (${byRequest.map((v) => v.name).join(', ')}): no sirve para campañas`,
+      );
+    }
     if (!this.meta.configured) throw new BadRequest('La integración con WhatsApp no está configurada');
     const categories = await this.mongo.campaignCategories.find({ _id: { $in: current.category_ids }, delete_at: null }).toArray();
     const members = await this.audience.resolve(categories);
-    if (members.length === 0) throw new BadRequest('Las categorías no tienen destinatarios con teléfono');
+    if (members.length === 0) throw new BadRequest('Los servicios de las categorías no tienen teléfonos');
 
     const now = new Date();
     const operations: AnyBulkWriteOperation<CampaignRecipientDoc>[] = members.map((member) => ({
@@ -195,9 +261,14 @@ export class CampaignsService {
             status: 'pending',
             message_id: null,
             error: null,
+            error_code: null,
+            error_reason: null,
             sent_at: null,
             delivered_at: null,
             read_at: null,
+            replied_at: null,
+            reply: null,
+            reply_message_id: null,
             failed_at: null,
             create_at: now,
             update_at: null,
@@ -247,15 +318,122 @@ export class CampaignsService {
     return paginate(this.mongo.campaignRecipients, filter, query, RECIPIENT_PAGE);
   }
 
-  /** Conteo de destinatarios por estado (resumen de la campaña). */
-  async stats(id: string): Promise<Record<string, number>> {
+  /**
+   * Métricas exactas por destinatario (cada uno cuenta en un solo grupo, el más avanzado):
+   * - not_delivered: no le llegó (failed), con el motivo en failure_reasons.
+   * - unconfirmed: Meta lo aceptó pero WhatsApp aún no confirma la entrega (celular apagado, sin datos…).
+   * - delivered: le llegó y no lo ha abierto.
+   * - read: lo abrió y no respondió (solo si el cliente tiene activas las confirmaciones de lectura).
+   * - replied: respondió (texto, botón, imagen, reacción…).
+   */
+  async stats(id: string) {
     const campaign = await this.get(id);
-    const rows = await this.mongo.campaignRecipients
-      .aggregate<{ _id: string; total: number }>([{ $match: { campaign_id: campaign._id } }, { $group: { _id: '$status', total: { $sum: 1 } } }])
-      .toArray();
-    const stats: Record<string, number> = { pending: 0, sent: 0, delivered: 0, read: 0, failed: 0, skipped: 0 };
+    const [rows, reasons] = await Promise.all([
+      this.mongo.campaignRecipients
+        .aggregate<{ _id: string; total: number }>([{ $match: { campaign_id: campaign._id } }, { $group: { _id: '$status', total: { $sum: 1 } } }])
+        .toArray(),
+      this.mongo.campaignRecipients
+        .aggregate<{ _id: { code: number | null; reason: string | null }; total: number }>([
+          { $match: { campaign_id: campaign._id, status: 'failed' } },
+          { $group: { _id: { code: { $ifNull: ['$error_code', null] }, reason: { $ifNull: ['$error_reason', '$error'] } }, total: { $sum: 1 } } },
+          { $sort: { total: -1 } },
+        ])
+        .toArray(),
+    ]);
+    const stats: Record<string, number> = { pending: 0, sent: 0, delivered: 0, read: 0, replied: 0, failed: 0, skipped: 0 };
     for (const row of rows) stats[row._id] = row.total;
-    return { ...stats, total: rows.reduce((sum, row) => sum + row.total, 0) };
+    const total = rows.reduce((sum, row) => sum + row.total, 0);
+    const reached = stats.delivered + stats.read + stats.replied;
+    const percent = (value: number, of: number) => (of > 0 ? Math.round((value / of) * 1000) / 10 : 0);
+    return {
+      ...stats,
+      total,
+      summary: {
+        not_delivered: stats.failed,
+        unconfirmed: stats.sent,
+        delivered: stats.delivered,
+        read: stats.read,
+        replied: stats.replied,
+        pending: stats.pending,
+        skipped: stats.skipped,
+      },
+      /** Porcentajes sobre los enviados (entregados sobre enviados; lectura y respuesta sobre entregados). */
+      rates: {
+        delivered: percent(reached, reached + stats.sent + stats.failed),
+        read: percent(stats.read + stats.replied, reached),
+        replied: percent(stats.replied, reached),
+      },
+      failure_reasons: reasons.map((row) => ({ code: row._id.code, reason: row._id.reason ?? 'Sin detalle', total: row.total })),
+    };
+  }
+
+  // ─── Imagen del encabezado y vista previa ─────────────────────────────────
+
+  /** Imagen propia de la campaña (si no tiene, se usa la de la plantilla). Se puede cambiar mientras sea editable. */
+  async saveHeaderImage(id: string, file: Express.Multer.File | undefined, actorId: number) {
+    const current = await this.get(id);
+    if (!EDITABLE.includes(current.status)) throw new Conflict(`No se puede cambiar la imagen de una campaña ${current.status}`);
+    const template = await this.requireTemplate(current.template_id);
+    if (template.header_type !== 'IMAGE') throw new BadRequest(`La plantilla ${template.name} no tiene encabezado de imagen`);
+    const stored = await this.storage.saveImage(`campaigns/${current._id.toHexString()}`, file);
+    await this.mongo.campaigns.updateOne(
+      { _id: current._id },
+      { $set: { header_image: stored, header_media: [], update_at: new Date(), update_by: actorId } },
+    );
+    await this.storage.remove(current.header_image);
+    return this.notify(current._id);
+  }
+
+  async removeHeaderImage(id: string, actorId: number) {
+    const current = await this.get(id);
+    if (!EDITABLE.includes(current.status)) throw new Conflict(`No se puede cambiar la imagen de una campaña ${current.status}`);
+    if (!current.header_image) throw new NotFound('La campaña no tiene imagen propia');
+    await this.mongo.campaigns.updateOne({ _id: current._id }, { $set: { header_image: null, header_media: [], update_at: new Date(), update_by: actorId } });
+    await this.storage.remove(current.header_image);
+    return this.notify(current._id);
+  }
+
+  /** La imagen que se va a enviar: la de la campaña o, si no tiene, la de la plantilla. */
+  async headerImage(id: string) {
+    const current = await this.get(id);
+    const template = await this.requireTemplate(current.template_id);
+    return this.storage.stream(current.header_image ?? template.header_image);
+  }
+
+  /**
+   * Cómo le llegará el mensaje a un destinatario: el indicado (recipient_id o phone) o, si no, el primero de la
+   * campaña; en borrador, el primer servicio de las categorías. Las variables se llenan con sus datos reales.
+   */
+  async preview(id: string, recipientKey?: string): Promise<TemplatePreview & { recipient: { phone: string; name: string | null; service_id: number | null } | null }> {
+    const campaign = await this.get(id);
+    const template = await this.requireTemplate(campaign.template_id);
+    const variables = await this.templates.variablesOf(template);
+    let recipient: Pick<CampaignRecipientDoc, 'phone' | 'name' | 'service_id' | 'data'> | null = null;
+    if (recipientKey?.trim()) {
+      const key = recipientKey.trim();
+      const byId = /^[a-f0-9]{24}$/i.test(key) ? { _id: toObjectId(key) } : { phone: key.replace(/\D/g, '') };
+      recipient = await this.mongo.campaignRecipients.findOne({ campaign_id: campaign._id, ...byId });
+      if (!recipient) throw new NotFound('El destinatario no está en la campaña');
+    } else {
+      recipient = await this.mongo.campaignRecipients.findOne({ campaign_id: campaign._id }, { sort: { _id: 1 } });
+      if (!recipient) {
+        const categories = await this.mongo.campaignCategories.find({ _id: { $in: campaign.category_ids }, delete_at: null }).toArray();
+        recipient = await this.audience.sample(categories).catch(() => null);
+      }
+    }
+    const params = resolveParameters(variables, recipient ?? { data: {} }, null, template);
+    const image = this.previewImage(campaign, template);
+    return {
+      ...renderPreview(template, params, image),
+      recipient: recipient ? { phone: recipient.phone, name: recipient.name, service_id: recipient.service_id } : null,
+    };
+  }
+
+  private previewImage(campaign: CampaignDoc, template: CampaignTemplateDoc): { url: string | null; source: 'link' | 'campaign' | 'template' | null } {
+    if (campaign.header_media_url) return { url: campaign.header_media_url, source: 'link' };
+    if (campaign.header_image) return { url: campaignImagePath(campaign._id.toHexString()), source: 'campaign' };
+    if (template.header_image) return { url: templateImagePath(template._id.toHexString()), source: 'template' };
+    return { url: null, source: null };
   }
 
   // ─── Envío (lo llama el worker) ───────────────────────────────────────────
@@ -292,39 +470,160 @@ export class CampaignsService {
       return 0;
     }
     const variables = await this.templates.variablesOf(template);
+    const product = await this.products.byId(campaign.product_id);
+    const from = product?.phone_number_id ?? (this.config.meta.number_id || null);
+    // Una sola vez por lote: el link o el media_id de la imagen (si falla, el lote se reintenta en el siguiente ciclo).
+    const headerMedia = await this.headerMediaFor(campaign, template, from);
     let sent = 0;
     for (const recipient of pending) {
       const current = await this.mongo.campaigns.findOne({ _id: campaign._id }, { projection: { status: 1 } });
       if (current?.status !== 'running') break;
-      if (await this.sendOne(campaign, template, variables, recipient)) sent++;
+      if (await this.sendOne(campaign, template, variables, recipient, headerMedia, product?._id ?? null, from)) sent++;
     }
     await this.notify(campaign._id).catch(() => undefined);
     return sent;
   }
 
-  private async sendOne(campaign: CampaignDoc, template: CampaignTemplateDoc, variables: CampaignVariableDoc[], recipient: CampaignRecipientDoc): Promise<boolean> {
-    const params = resolveParameters(variables, recipient, campaign.header_media_url);
+  private async sendOne(
+    campaign: CampaignDoc,
+    template: CampaignTemplateDoc,
+    variables: CampaignVariableDoc[],
+    recipient: CampaignRecipientDoc,
+    headerMedia: TemplateParameters['header_media'],
+    productId: ObjectId | null,
+    from: string | null,
+  ): Promise<boolean> {
+    const params = resolveParameters(variables, recipient, headerMedia, template);
     const parameters = [...(params.header ?? []), ...(params.body ?? [])];
+    let wamid: string;
     try {
-      const product = await this.products.byId(campaign.product_id);
-      const wamid = await this.meta.send({ to: recipient.phone, ...templatePayload(template, params) }, product?.phone_number_id);
-      const now = new Date();
-      await this.mongo.campaignRecipients.updateOne(
-        { _id: recipient._id },
-        { $set: { status: 'sent', message_id: wamid, parameters, sent_at: now, error: null, update_at: now } },
-      );
-      await this.mongo.campaigns.updateOne({ _id: campaign._id }, { $inc: { total_sent: 1 } });
-      if (product) await this.copyToConversation(campaign, template, params, recipient.phone, wamid, product._id);
-      return true;
+      wamid = await this.meta.send({ to: recipient.phone, ...templatePayload(template, params) }, from);
     } catch (error) {
       const now = new Date();
+      const code = errorCodeOf(error);
+      const message = String(error?.message ?? error).slice(0, 500);
       await this.mongo.campaignRecipients.updateOne(
         { _id: recipient._id },
-        { $set: { status: 'failed', parameters, error: String(error.message ?? error).slice(0, 500), failed_at: now, update_at: now } },
+        {
+          $set: {
+            status: 'failed',
+            parameters,
+            error: message,
+            error_code: code,
+            error_reason: deliveryReason({ code, title: message, details: null }),
+            failed_at: now,
+            update_at: now,
+          },
+        },
       );
       await this.mongo.campaigns.updateOne({ _id: campaign._id }, { $inc: { total_failed: 1 } });
       return false;
     }
+    const now = new Date();
+    await this.mongo.campaignRecipients.updateOne(
+      { _id: recipient._id },
+      { $set: { status: 'sent', message_id: wamid, parameters, sent_at: now, error: null, update_at: now } },
+    );
+    await this.mongo.campaigns.updateOne({ _id: campaign._id }, { $inc: { total_sent: 1 } });
+    await this.replayBufferedStatuses(wamid);
+    if (productId) await this.copyToConversation(campaign, template, params, recipient.phone, wamid, productId);
+    return true;
+  }
+
+  /**
+   * Envía una plantilla aprobada a un solo número con los valores que llegan (no pasa por grupos ni variables).
+   * Los huecos vacíos van como "-" porque Meta rechaza parámetros vacíos. Si el cliente ya tiene chat, queda ahí.
+   */
+  async sendDirect(body: SendTemplateDto, actorId: number): Promise<{ message_id: string; to: string; template: string }> {
+    const id = maybeObjectId(body.template);
+    const filter: Filter<CampaignTemplateDoc> = id
+      ? { _id: id, delete_at: null }
+      : { name: body.template.trim(), delete_at: null, ...(body.language ? { language: body.language } : {}) };
+    const template = await this.mongo.campaignTemplates.findOne(filter, { sort: { status: 1 } });
+    if (!template) throw new NotFound(`La plantilla ${body.template} no existe`);
+    if (template.status !== 'APPROVED') throw new BadRequest(`La plantilla ${template.name} no está aprobada por Meta (${template.status})`);
+    if (['IMAGE', 'VIDEO', 'DOCUMENT'].includes(String(template.header_type ?? 'NONE').toUpperCase())) {
+      throw new BadRequest('El envío directo no admite plantillas con imagen en el encabezado');
+    }
+    const to = toWaId(body.phone, this.config.chat.country_code);
+    if (!to) throw new BadRequest('El teléfono no es válido');
+
+    const fill = (values: string[] | undefined, count: number, where: string): string[] => {
+      const given = values ?? [];
+      if (given.length < count) throw new BadRequest(`La plantilla ${template.name} pide ${count} valores en ${where} y llegaron ${given.length}`);
+      return given.slice(0, count).map((value) => (String(value ?? '').trim() ? String(value).trim() : '-'));
+    };
+    const params: TemplateParameters = {
+      header: String(template.header_type ?? 'NONE').toUpperCase() === 'TEXT' ? fill(body.header, countParameters(template.header_text), 'el encabezado') : [],
+      body: fill(body.body, countParameters(template.body_text), 'el cuerpo'),
+      buttons: {},
+    };
+    (template.buttons ?? []).forEach((button, index) => {
+      if (String(button.type).toUpperCase() !== 'URL' || countParameters(button.url) === 0) return;
+      const value = String(body.buttons?.[String(index)] ?? '').trim();
+      if (!value) throw new BadRequest(`Falta el valor del botón ${index} (${button.text}) de la plantilla ${template.name}`);
+      params.buttons![index] = value;
+    });
+
+    const product = body.product_id ? await this.products.byId(toObjectId(body.product_id, 'product_id')) : await this.products.defaultProduct();
+    if (body.product_id && !product) throw new NotFound(`Producto ${body.product_id} no existe`);
+    const from = product?.phone_number_id ?? (this.config.meta.number_id || null);
+    let wamid: string;
+    try {
+      wamid = await this.meta.send({ to, ...templatePayload(template, params) }, from);
+    } catch (error) {
+      this.log.warn(`Plantilla ${template.name} a ${to} rechazada: ${error?.message ?? error}`);
+      throw new BadGateway(`WhatsApp no envió la plantilla: ${String(error?.message ?? error).slice(0, 300)}`);
+    }
+    this.log.log(`Plantilla ${template.name} enviada a ${to} por el usuario ${actorId}`);
+    if (product?._id) {
+      try {
+        const conversation = await this.conversations.findByPhone(to, product._id);
+        if (conversation) {
+          await this.conversations.recordOutbound(
+            conversation._id,
+            {
+              message_id: wamid,
+              content: renderTemplateText(template, params),
+              type: 'template',
+              is_read: false,
+              status: 'sent',
+              timestamp: Date.now(),
+              sender: { id: String(actorId), name: `Plantilla: ${template.name}`, is_client: false },
+              template: { id: template._id.toHexString(), name: template.name, language: template.language, preview: renderPreview(template, params) },
+            },
+            'campaign',
+          );
+        }
+      } catch (error) {
+        this.log.debug(`No se copió la plantilla al chat ${to}: ${error.message}`);
+      }
+    }
+    return { message_id: wamid, to, template: template.name };
+  }
+
+  /**
+   * Imagen del encabezado para el envío. WhatsApp acepta un `link` público HTTPS o el `id` de un archivo subido
+   * a Meta. Un link escrito en la campaña se usa tal cual; la imagen guardada aquí se sube a Meta una vez por
+   * número y se reutiliza su media_id hasta que esté por vencer (30 días).
+   */
+  private async headerMediaFor(campaign: CampaignDoc, template: CampaignTemplateDoc, from: string | null): Promise<TemplateParameters['header_media']> {
+    if (template.header_type !== 'IMAGE') return null;
+    if (campaign.header_media_url) return { link: campaign.header_media_url };
+    const image: StoredFile | null | undefined = campaign.header_image ?? template.header_image;
+    if (!image) throw new BadRequest(`La campaña ${campaign.name} no tiene imagen para el encabezado`);
+    const number = from ?? '';
+    const fresh = await this.mongo.campaigns.findOne({ _id: campaign._id }, { projection: { header_media: 1 } });
+    const cached = (fresh?.header_media ?? []).find(
+      (item) => item.phone_number_id === number && item.file === image.file && Date.now() - new Date(item.uploaded_at).getTime() < MEDIA_ID_TTL_MS,
+    );
+    if (cached) return { id: cached.media_id };
+    const buffer = await this.storage.read(image);
+    const mediaId = await this.meta.uploadMedia({ buffer, mimetype: image.mime_type, originalname: image.name || image.file.split('/').pop()! }, from);
+    const entry: UploadedMedia = { phone_number_id: number, media_id: mediaId, file: image.file, uploaded_at: new Date() };
+    await this.mongo.campaigns.updateOne({ _id: campaign._id }, { $pull: { header_media: { phone_number_id: number } } });
+    await this.mongo.campaigns.updateOne({ _id: campaign._id }, { $push: { header_media: entry } });
+    return { id: mediaId };
   }
 
   /** Si el cliente ya tiene chat, la plantilla queda en la conversación para que el asesor la vea. */
@@ -350,6 +649,12 @@ export class CampaignsService {
           timestamp: Date.now(),
           sender: { id: 'campaign', name: `Campaña: ${campaign.name}`, is_client: false },
           campaign_id: campaign._id,
+          template: {
+            id: template._id.toHexString(),
+            name: template.name,
+            language: template.language,
+            preview: renderPreview(template, params, this.previewImage(campaign, template)),
+          },
         },
         'campaign',
       );
@@ -358,32 +663,141 @@ export class CampaignsService {
     }
   }
 
-  /** Estado de entrega desde el webhook. Cuenta cada destinatario una sola vez por estado. */
-  async applyStatus(messageId: string, status: 'sent' | 'delivered' | 'read' | 'failed', error: string | null): Promise<boolean> {
+  /**
+   * Estado de entrega desde el webhook. Cada destinatario queda en su estado más avanzado y cuenta una sola vez
+   * por estado aunque Meta repita o desordene los eventos. Si el wamid aún no está guardado (el webhook le ganó
+   * a la escritura del envío), el evento queda en espera y se aplica al guardar el envío.
+   */
+  async applyStatus(
+    messageId: string,
+    status: 'sent' | 'delivered' | 'read' | 'failed',
+    error: DeliveryError | null = null,
+    at: Date | null = null,
+  ): Promise<boolean> {
+    const applied = await this.applyKnownStatus(messageId, status, error, at);
+    if (applied !== null) return applied;
+    if (status !== 'sent') {
+      await this.mongo.campaignStatusBuffer.insertOne({ message_id: messageId, status, error, timestamp: at, create_at: new Date() }).catch(() => undefined);
+    }
+    return false;
+  }
+
+  /** null: el wamid no es de ninguna campaña (todavía). */
+  private async applyKnownStatus(messageId: string, status: string, error: DeliveryError | null, at: Date | null): Promise<boolean | null> {
+    const when = at ?? new Date();
     const now = new Date();
-    let before: CampaignRecipientDoc | null = null;
+    const recipient = await this.mongo.campaignRecipients.findOne({ message_id: messageId }, { projection: { _id: 1, campaign_id: 1, status: 1 } });
+    if (!recipient) return null;
     const inc: Record<string, number> = {};
+    let before: CampaignRecipientDoc | null = null;
     if (status === 'delivered') {
-      before = await this.mongo.campaignRecipients.findOneAndUpdate({ message_id: messageId, status: 'sent' }, { $set: { status: 'delivered', delivered_at: now, update_at: now } });
+      before = await this.mongo.campaignRecipients.findOneAndUpdate(
+        { _id: recipient._id, status: 'sent' },
+        { $set: { status: 'delivered', delivered_at: when, update_at: now } },
+      );
       if (before) inc.total_received = 1;
+      // Llegó tarde, después de leído o respondido: solo se completa la hora de entrega.
+      else await this.mongo.campaignRecipients.updateOne({ _id: recipient._id, delivered_at: null, status: { $in: ['read', 'replied'] } }, { $set: { delivered_at: when } });
     } else if (status === 'read') {
       before = await this.mongo.campaignRecipients.findOneAndUpdate(
-        { message_id: messageId, status: { $in: ['sent', 'delivered'] } },
-        { $set: { status: 'read', read_at: now, update_at: now } },
+        { _id: recipient._id, status: { $in: ['sent', 'delivered'] } },
+        [{ $set: { status: 'read', read_at: when, delivered_at: { $ifNull: ['$delivered_at', when] }, update_at: now } }],
       );
       if (before) {
         inc.total_read = 1;
         if (before.status === 'sent') inc.total_received = 1;
+      } else {
+        await this.mongo.campaignRecipients.updateOne({ _id: recipient._id, read_at: null, status: 'replied' }, { $set: { read_at: when } });
       }
     } else if (status === 'failed') {
+      // Solo antes de confirmarse la entrega: un mensaje entregado no "deja de llegar".
       before = await this.mongo.campaignRecipients.findOneAndUpdate(
-        { message_id: messageId, status: { $ne: 'failed' } },
-        { $set: { status: 'failed', error: error ?? 'Meta reportó la entrega como fallida', failed_at: now, update_at: now } },
+        { _id: recipient._id, status: { $in: ['pending', 'sent'] } },
+        {
+          $set: {
+            status: 'failed',
+            error: [error?.code, error?.title, error?.details].filter(Boolean).join(' - ') || 'Meta reportó la entrega como fallida',
+            error_code: error?.code ?? null,
+            error_reason: deliveryReason(error),
+            failed_at: when,
+            update_at: now,
+          },
+        },
       );
       if (before) inc.total_failed = 1;
     }
     if (!before) return false;
     await this.mongo.campaigns.updateOne({ _id: before.campaign_id }, { $inc: inc });
+    return true;
+  }
+
+  /** Aplica, en orden, los estados que llegaron antes de guardar el envío. */
+  private async replayBufferedStatuses(messageId: string): Promise<void> {
+    const pending = await this.mongo.campaignStatusBuffer.find({ message_id: messageId }).sort({ create_at: 1 }).toArray();
+    if (pending.length === 0) return;
+    const order = ['delivered', 'read', 'failed'];
+    pending.sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status));
+    for (const event of pending) {
+      await this.applyKnownStatus(messageId, event.status, event.error, event.timestamp).catch(() => undefined);
+    }
+    await this.mongo.campaignStatusBuffer.deleteMany({ message_id: messageId });
+  }
+
+  /**
+   * Respuesta del cliente a una campaña: si cita la plantilla (o reacciona a ella) se asocia a ese envío; si no, al
+   * último envío a ese número desde el mismo producto dentro de CAMPAIGN_REPLY_WINDOW_HOURS. Responder implica
+   * haberlo recibido y leído (aunque el cliente tenga desactivadas las confirmaciones de lectura).
+   */
+  async applyInbound(inbound: InboundForCampaign): Promise<boolean> {
+    let recipient: CampaignRecipientDoc | null = null;
+    if (inbound.context_id) {
+      recipient = await this.mongo.campaignRecipients.findOne({ message_id: inbound.context_id });
+    }
+    if (!recipient) {
+      const since = new Date(inbound.timestamp.getTime() - this.config.campaigns.reply_window_hours * 3600 * 1000);
+      const candidates = await this.mongo.campaignRecipients
+        // WhatsApp manda la hora en segundos: un minuto de margen para respuestas casi inmediatas.
+        .find({ phone: inbound.wa_id, status: { $in: ['sent', 'delivered', 'read'] }, sent_at: { $gte: since, $lte: new Date(inbound.timestamp.getTime() + 60_000) } })
+        .sort({ sent_at: -1 })
+        .limit(5)
+        .toArray();
+      for (const candidate of candidates) {
+        const campaign = await this.mongo.campaigns.findOne({ _id: candidate.campaign_id }, { projection: { product_id: 1 } });
+        const product = await this.products.byId(campaign?.product_id ?? null);
+        if (product && product._id.equals(inbound.product_id)) {
+          recipient = candidate;
+          break;
+        }
+      }
+    }
+    if (!recipient) return false;
+    const when = inbound.timestamp;
+    const before = await this.mongo.campaignRecipients.findOneAndUpdate(
+      { _id: recipient._id, status: { $in: ['sent', 'delivered', 'read'] } },
+      [
+        {
+          $set: {
+            status: 'replied',
+            replied_at: when,
+            reply: inbound.content.slice(0, 1000),
+            reply_message_id: inbound.message_id,
+            delivered_at: { $ifNull: ['$delivered_at', when] },
+            read_at: { $ifNull: ['$read_at', when] },
+            update_at: new Date(),
+          },
+        },
+      ],
+    );
+    if (!before) return false;
+    const inc: Record<string, number> = { total_replied: 1 };
+    if (before.status === 'sent') {
+      inc.total_received = 1;
+      inc.total_read = 1;
+    } else if (before.status === 'delivered') {
+      inc.total_read = 1;
+    }
+    await this.mongo.campaigns.updateOne({ _id: before.campaign_id }, { $inc: inc });
+    this.notify(before.campaign_id).catch(() => undefined);
     return true;
   }
 
@@ -429,9 +843,10 @@ export class CampaignsService {
     return objectIds;
   }
 
-  private ensureHeaderMedia(template: CampaignTemplateDoc, url: string | null | undefined): void {
-    if (['IMAGE', 'VIDEO', 'DOCUMENT'].includes(template.header_type) && !url?.trim()) {
-      throw new BadRequest(`La plantilla ${template.name} tiene encabezado ${template.header_type}: falta header_media_url`);
+  private ensureHeaderMedia(template: CampaignTemplateDoc, campaign: Pick<CampaignDoc, 'header_media_url' | 'header_image'>): void {
+    if (template.header_type === 'IMAGE' && !campaign.header_media_url?.trim() && !campaign.header_image && !template.header_image) {
+      throw new BadRequest(`La plantilla ${template.name} tiene encabezado de imagen: sube la imagen en la campaña o en la plantilla`);
     }
   }
+
 }

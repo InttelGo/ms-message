@@ -1,11 +1,17 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Query, Res, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import type { Response } from 'express';
+import type { Readable } from 'node:stream';
 import { ActorId } from '../common/actor';
+import { RawResponse } from '../common/response.interceptor';
+import { MAX_HEADER_IMAGE } from './media.storage';
 import { PageQuery } from '../common/pagination';
 import { SearchBody } from '../common/search';
 import {
   CreateCampaignDto,
   CreateCategoryDto,
   CreateTemplateDto,
+  SendTemplateDto,
   CreateVariableDto,
   UpdateCampaignDto,
   UpdateCategoryDto,
@@ -19,7 +25,20 @@ import { VariablesService } from './variables.service';
 
 @Controller('api/v1/message/campaigns/templates')
 export class TemplatesController {
-  constructor(private readonly templates: TemplatesService) {}
+  constructor(
+    private readonly templates: TemplatesService,
+    private readonly campaigns: CampaignsService,
+  ) {}
+
+  /**
+   * Envía una plantilla aprobada a un solo número con los valores que llegan (ms-verification manda así el enlace
+   * de verificación de identidad). `X-User-Id` obligatorio.
+   */
+  @Post('send')
+  @HttpCode(200)
+  send(@Body() body: SendTemplateDto, @ActorId() actorId: number) {
+    return this.campaigns.sendDirect(body, actorId);
+  }
 
   @Get()
   list(@Query() query: PageQuery) {
@@ -52,6 +71,31 @@ export class TemplatesController {
   @Post()
   create(@Body() body: CreateTemplateDto, @ActorId() actorId: number) {
     return this.templates.create(body, actorId);
+  }
+
+  /** Cómo se verá la plantilla (encabezado, cuerpo con valores de ejemplo, pie y botones). */
+  @Get(':id/preview')
+  preview(@Param('id') id: string) {
+    return this.templates.preview(id);
+  }
+
+  /** Imagen del encabezado (JPG o PNG ≤ 5 MB, campo `file`): ejemplo para Meta e imagen por defecto de las campañas. */
+  @Post(':id/header-image')
+  @HttpCode(200)
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_HEADER_IMAGE + 1 } }))
+  saveHeaderImage(@Param('id') id: string, @UploadedFile() file: Express.Multer.File | undefined, @ActorId() actorId: number) {
+    return this.templates.saveHeaderImage(id, file, actorId);
+  }
+
+  @Get(':id/header-image')
+  @RawResponse()
+  async headerImage(@Param('id') id: string, @Res() response: Response) {
+    sendImage(response, await this.templates.headerImage(id));
+  }
+
+  @Delete(':id/header-image')
+  removeHeaderImage(@Param('id') id: string, @ActorId() actorId: number) {
+    return this.templates.removeHeaderImage(id, actorId);
   }
 
   /** Envía la plantilla a revisión de Meta. */
@@ -180,9 +224,36 @@ export class CampaignsController {
     return this.campaigns.get(id);
   }
 
+  /** Métricas: a quién no le llegó (y por qué), quién lo recibió, quién solo lo vio y quién respondió. */
   @Get(':id/stats')
   stats(@Param('id') id: string) {
     return this.campaigns.stats(id);
+  }
+
+  /** Cómo le llegará el mensaje a un destinatario (`recipient`: id o teléfono; vacío: el primero). */
+  @Get(':id/preview')
+  preview(@Param('id') id: string, @Query('recipient') recipient?: string) {
+    return this.campaigns.preview(id, recipient);
+  }
+
+  /** Imagen propia de la campaña (JPG o PNG ≤ 5 MB, campo `file`); sin ella se usa la de la plantilla. */
+  @Post(':id/header-image')
+  @HttpCode(200)
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_HEADER_IMAGE + 1 } }))
+  saveHeaderImage(@Param('id') id: string, @UploadedFile() file: Express.Multer.File | undefined, @ActorId() actorId: number) {
+    return this.campaigns.saveHeaderImage(id, file, actorId);
+  }
+
+  /** La imagen que se enviará (la de la campaña o la de la plantilla). */
+  @Get(':id/header-image')
+  @RawResponse()
+  async headerImage(@Param('id') id: string, @Res() response: Response) {
+    sendImage(response, await this.campaigns.headerImage(id));
+  }
+
+  @Delete(':id/header-image')
+  removeHeaderImage(@Param('id') id: string, @ActorId() actorId: number) {
+    return this.campaigns.removeHeaderImage(id, actorId);
   }
 
   @Get(':id/recipients')
@@ -234,4 +305,12 @@ export class CampaignsController {
   cancel(@Param('id') id: string, @ActorId() actorId: number) {
     return this.campaigns.cancel(id, actorId);
   }
+}
+
+function sendImage(response: Response, file: { stream: Readable; size: number; mime_type: string; name: string }): void {
+  response.setHeader('Content-Type', file.mime_type);
+  response.setHeader('Content-Length', String(file.size));
+  response.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(file.name)}"`);
+  response.setHeader('Cache-Control', 'private, max-age=300');
+  file.stream.pipe(response);
 }

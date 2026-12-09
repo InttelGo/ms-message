@@ -5,6 +5,7 @@ import { CampaignWorker } from './campaign.worker';
 import { CampaignsController, CategoriesController, TemplatesController, VariablesController } from './campaigns.controller';
 import { CampaignsService } from './campaigns.service';
 import { CategoriesService } from './categories.service';
+import { MediaStorage } from './media.storage';
 import { TemplatesService } from './templates.service';
 import { VariablesService } from './variables.service';
 
@@ -12,7 +13,7 @@ import { VariablesService } from './variables.service';
   imports: [ConversationsModule],
   // Las rutas fijas (templates, variables, categories) van antes que /campaigns/:id.
   controllers: [TemplatesController, VariablesController, CategoriesController, CampaignsController],
-  providers: [TemplatesService, VariablesService, CategoriesService, AudienceService, CampaignsService, CampaignWorker],
+  providers: [MediaStorage, TemplatesService, VariablesService, CategoriesService, AudienceService, CampaignsService, CampaignWorker],
   exports: [CampaignsService],
 })
 export class CampaignsModule {}

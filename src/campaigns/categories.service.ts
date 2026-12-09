@@ -16,7 +16,7 @@ const ALIVE: Filter<CampaignCategoryDoc> = { delete_at: null };
 
 const uniq = <T>(values: T[] | undefined): T[] => [...new Set(values ?? [])];
 
-/** Categorías: audiencias reutilizables (servicios, filtros de ms-service o teléfonos sueltos). */
+/** Categorías: audiencias reutilizables de servicios (por id o filtros de ms-service). Los envíos van a sus teléfonos. */
 @Injectable()
 export class CategoriesService {
   constructor(
@@ -38,7 +38,6 @@ export class CategoriesService {
         value: row._id.toHexString(),
         label: row.name,
         services: row.service_ids?.length ?? 0,
-        phones: row.phones?.length ?? 0,
         has_filters: (row.filters?.length ?? 0) > 0,
       })),
     };
@@ -58,12 +57,12 @@ export class CategoriesService {
 
   async create(body: CreateCategoryDto, actorId: number): Promise<CampaignCategoryDoc> {
     await this.ensureUnique(body.name);
-    this.ensureAudience(body.service_ids, body.phones, body.filters);
+    this.ensureAudience(body.service_ids, body.filters);
     const { insertedId } = await this.mongo.campaignCategories.insertOne({
       name: body.name.trim(),
       description: body.description?.trim() || null,
       service_ids: uniq(body.service_ids),
-      phones: uniq(body.phones?.map((phone) => phone.trim()).filter(Boolean)),
+      phones: [],
       filters: body.filters ?? [],
       create_at: new Date(),
       create_by: actorId,
@@ -83,11 +82,12 @@ export class CategoriesService {
     }
     if (body.description !== undefined) changes.description = body.description?.trim() || null;
     if (body.service_ids !== undefined) changes.service_ids = uniq(body.service_ids);
-    if (body.phones !== undefined) changes.phones = uniq(body.phones.map((phone) => phone.trim()).filter(Boolean));
+    // Las categorías viejas con teléfonos sueltos los pierden al editarse (ya no se usan).
+    if ((current.phones?.length ?? 0) > 0) changes.phones = [];
     if (body.filters !== undefined) changes.filters = body.filters;
     if (Object.keys(changes).length === 0) throw new BadRequest('No hay campos por actualizar');
     const merged = { ...current, ...changes };
-    this.ensureAudience(merged.service_ids, merged.phones, merged.filters);
+    this.ensureAudience(merged.service_ids, merged.filters);
     await this.mongo.campaignCategories.updateOne({ _id: current._id }, { $set: { ...changes, update_at: new Date(), update_by: actorId } });
     return this.get(id);
   }
@@ -100,9 +100,9 @@ export class CategoriesService {
     return { message: `Categoría ${current.name} eliminada` };
   }
 
-  private ensureAudience(serviceIds?: number[], phones?: string[], filters?: unknown[]): void {
-    if (!serviceIds?.length && !phones?.length && !filters?.length) {
-      throw new BadRequest('La categoría necesita servicios, teléfonos o filtros');
+  private ensureAudience(serviceIds?: number[], filters?: unknown[]): void {
+    if (!serviceIds?.length && !filters?.length) {
+      throw new BadRequest('La categoría necesita servicios o filtros de servicios (los envíos masivos solo van a teléfonos de servicios)');
     }
   }
 

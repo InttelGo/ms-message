@@ -74,6 +74,20 @@ export interface MessageDoc {
   reply_to?: string | null;
   error?: string | null;
   update_at?: Date | null;
+  /** Plantilla tal como le llegó al cliente (encabezado, cuerpo, pie y botones con las variables ya puestas). */
+  template?: SentTemplate | null;
+}
+
+export interface SentTemplate {
+  id: string | null;
+  name: string;
+  language: string | null;
+  preview: {
+    header: { type: string; text?: string; image_url?: string | null; source?: string | null };
+    body: string;
+    footer: string | null;
+    buttons: { type: string; text: string; url: string | null; phone_number: string | null }[];
+  };
 }
 
 export interface ConversationDoc {
@@ -153,6 +167,25 @@ export interface MapNodeStatusDoc extends Audit {
   color: string | null;
 }
 
+/** Archivo guardado en disco por ms-message. */
+export interface StoredFile {
+  /** Ruta relativa dentro de CAMPAIGN_MEDIA_DIRECTORY. */
+  file: string;
+  name: string | null;
+  mime_type: string;
+  size: number;
+  uploaded_at: Date;
+}
+
+/** Imagen ya subida a Meta (los media_id duran 30 días) para un número que envía. */
+export interface UploadedMedia {
+  phone_number_id: string;
+  media_id: string;
+  /** Archivo que se subió: si cambia la imagen, se vuelve a subir. */
+  file: string;
+  uploaded_at: Date;
+}
+
 export interface CampaignDoc extends Audit {
   _id: ObjectId;
   name: string;
@@ -160,6 +193,8 @@ export interface CampaignDoc extends Audit {
   status: CampaignStatus;
   program_at: Date | null;
   header_media_url: string | null;
+  header_image?: StoredFile | null;
+  header_media?: UploadedMedia[] | null;
   daily_shipping_rate: number | null;
   template_id: ObjectId;
   product_id?: ObjectId | null;
@@ -169,6 +204,7 @@ export interface CampaignDoc extends Audit {
   total_received: number;
   total_read: number;
   total_failed: number;
+  total_replied?: number;
   init_at: Date | null;
   end_at: Date | null;
 }
@@ -190,6 +226,7 @@ export interface CampaignTemplateDoc extends Audit {
   rejection_reason: string | null;
   header_type: string;
   header_text: string | null;
+  header_image?: StoredFile | null;
   body_text: string;
   footer_text: string | null;
   buttons: TemplateButton[];
@@ -201,7 +238,7 @@ export interface CampaignVariableDoc extends Audit {
   component: 'header' | 'body' | 'button';
   name: string;
   position: number;
-  origin_type: 'static' | 'service' | 'client' | 'recipient';
+  origin_type: 'static' | 'service' | 'client' | 'recipient' | 'request';
   origin_field: string | null;
   default_value: string | null;
   description: string | null;
@@ -227,12 +264,26 @@ export interface CampaignRecipientDoc {
   status: RecipientStatus;
   message_id: string | null;
   error: string | null;
+  error_code?: number | null;
+  error_reason?: string | null;
   sent_at: Date | null;
   delivered_at: Date | null;
   read_at: Date | null;
+  replied_at?: Date | null;
+  reply?: string | null;
+  reply_message_id?: string | null;
   failed_at: Date | null;
   create_at: Date;
   update_at: Date | null;
+}
+
+export interface CampaignStatusBufferDoc {
+  _id?: ObjectId;
+  message_id: string;
+  status: string;
+  error: { code: number | null; title: string | null; details: string | null } | null;
+  timestamp: Date | null;
+  create_at: Date;
 }
 
 /** Número de WhatsApp de la empresa (ventas, soporte…) conectado a la Cloud API. */

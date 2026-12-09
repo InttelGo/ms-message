@@ -103,6 +103,12 @@ export class ConversationsController {
     return this.conversations.searchMessages(id, query);
   }
 
+  /** Plantilla aprobada lista para enviar aquí: textos y variables llenas con los datos del cliente. */
+  @Get(':id/templates/:template_id')
+  templateDraft(@Param('id') id: string, @Param('template_id') templateId: string) {
+    return this.outbound.templateDraft(id, templateId);
+  }
+
   @Post(':id/messages')
   send(@Param('id') id: string, @Body() body: SendMessageDto, @ActorId() actorId: number) {
     return this.outbound.send(id, body, actorId);

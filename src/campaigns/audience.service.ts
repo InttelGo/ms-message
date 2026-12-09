@@ -12,13 +12,14 @@ export interface AudienceMember {
 }
 
 /** Datos del servicio que quedan en el destinatario para llenar las variables. */
-function snapshot(service: ServiceSummary): Record<string, unknown> {
+export function snapshot(service: ServiceSummary): Record<string, unknown> {
   return {
     id: service.id,
     code: service.code,
     account_number: service.account_number,
     address: service.address,
     complement: service.complement,
+    mac: service.mac,
     installation_at: service.installation_at,
     status: service.status?.description ?? null,
     type: service.type?.description ?? null,
@@ -28,7 +29,10 @@ function snapshot(service: ServiceSummary): Record<string, unknown> {
   };
 }
 
-/** Resuelve las categorías de una campaña en destinatarios únicos por teléfono. */
+/**
+ * Resuelve las categorías de una campaña en destinatarios únicos por teléfono. Los envíos masivos solo van a los
+ * teléfonos de los servicios (por id o por filtros de ms-service): los teléfonos sueltos de categorías viejas se ignoran.
+ */
 @Injectable()
 export class AudienceService {
   constructor(
@@ -38,33 +42,44 @@ export class AudienceService {
 
   async resolve(categories: CampaignCategoryDoc[]): Promise<AudienceMember[]> {
     const members = new Map<string, AudienceMember>();
-    const countryCode = this.config.chat.country_code;
-    const addService = (service: ServiceSummary) => {
-      for (const phone of service.phones) {
-        const waId = toWaId(phone.number, countryCode);
-        if (!waId || members.has(waId)) continue;
-        members.set(waId, {
-          phone: waId,
-          service_id: service.id,
-          name: service.client?.full_name ?? null,
-          data: { phone: waId, name: service.client?.full_name ?? null, service: snapshot(service) },
-        });
-      }
-    };
     for (const category of categories) {
       if (category.service_ids?.length) {
         const found = await this.services.collect([{ column: 'id', operator: 'in', value: category.service_ids }]);
-        found.forEach(addService);
+        found.forEach((service) => this.add(members, service));
       }
       if (category.filters?.length) {
-        (await this.services.collect(category.filters)).forEach(addService);
-      }
-      for (const raw of category.phones ?? []) {
-        const waId = toWaId(raw, countryCode);
-        if (!waId || members.has(waId)) continue;
-        members.set(waId, { phone: waId, service_id: null, name: null, data: { phone: waId, name: null, service: null } });
+        (await this.services.collect(category.filters)).forEach((service) => this.add(members, service));
       }
     }
     return [...members.values()];
+  }
+
+  /** Primer destinatario de las categorías sin traer toda la audiencia (vista previa). */
+  async sample(categories: CampaignCategoryDoc[]): Promise<AudienceMember | null> {
+    const members = new Map<string, AudienceMember>();
+    for (const category of categories) {
+      if (category.service_ids?.length) {
+        const found = await this.services.sample([{ column: 'id', operator: 'in', value: category.service_ids.slice(0, 50) }], 50);
+        found.forEach((service) => this.add(members, service));
+      }
+      if (members.size === 0 && category.filters?.length) {
+        (await this.services.sample(category.filters, 20)).forEach((service) => this.add(members, service));
+      }
+      if (members.size > 0) break;
+    }
+    return members.values().next().value ?? null;
+  }
+
+  private add(members: Map<string, AudienceMember>, service: ServiceSummary): void {
+    for (const phone of service.phones) {
+      const waId = toWaId(phone.number, this.config.chat.country_code);
+      if (!waId || members.has(waId)) continue;
+      members.set(waId, {
+        phone: waId,
+        service_id: service.id,
+        name: service.client?.full_name ?? null,
+        data: { phone: waId, name: service.client?.full_name ?? null, service: snapshot(service) },
+      });
+    }
   }
 }

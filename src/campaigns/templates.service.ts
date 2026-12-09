@@ -10,7 +10,17 @@ import { MetaClient } from '../integrations/meta.client';
 import { ProductsService } from '../products/products.service';
 import { UserClient } from '../integrations/user.client';
 import { CreateTemplateDto, UpdateTemplateDto } from './campaign.dto';
-import { countParameters } from './template-payload';
+import { SENDABLE_HEADER_TYPES } from '../database/schemas';
+import { MediaStorage } from './media.storage';
+import { countParameters, renderPositional, renderPreview, TemplatePreview, templateSlots } from './template-payload';
+
+/** Encabezados que se pueden enviar en campañas (texto o imagen). */
+export function sendableHeader(headerType: string | null | undefined): boolean {
+  return (SENDABLE_HEADER_TYPES as readonly string[]).includes(String(headerType ?? 'NONE').toUpperCase());
+}
+
+/** Ruta (vía proxy) de la imagen guardada de una plantilla. */
+export const templateImagePath = (id: string) => `/campaigns/templates/${id}/header-image`;
 
 const COLUMNS = {
   ...AUDIT_COLUMNS,
@@ -24,6 +34,8 @@ const COLUMNS = {
 };
 const PAGE = { sortable: ['id', 'name', 'language', 'category', 'status', 'create_at', 'update_at'], default_sort: 'create_at', default_order: 'desc' as const };
 const ALIVE: Filter<CampaignTemplateDoc> = { delete_at: null };
+/** Valor de ejemplo del {{1}} de un botón URL al enviarlo a revisión (un token de 43 caracteres como los de ms-verification). */
+const URL_EXAMPLE = 'mowAuWODnzHPuRR3AeH-qxxE74ALLPNyeMd2qz0K4BM';
 
 /** Plantillas de WhatsApp: se crean aquí y se envían a revisión, o se traen de Meta (sincronizar). */
 @Injectable()
@@ -33,6 +45,7 @@ export class TemplatesService {
     private readonly users: UserClient,
     private readonly meta: MetaClient,
     private readonly products: ProductsService,
+    private readonly storage: MediaStorage,
   ) {}
 
   /** Las plantillas son de la WABA: META_WABA_ID o, si no está, la del producto principal. */
@@ -46,12 +59,78 @@ export class TemplatesService {
     return { ...page, items: await this.users.attach(page.items) };
   }
 
-  /** Solo las aprobadas: son las que se pueden enviar. */
-  async select(): Promise<{ items: { value: string; label: string; language: string; parameters: number }[] }> {
-    const rows = await this.mongo.campaignTemplates.find({ ...ALIVE, status: 'APPROVED' }).sort({ name: 1 }).toArray();
+  /** Solo las aprobadas con encabezado de texto, imagen o sin encabezado: son las que se pueden enviar. */
+  async select(): Promise<{ items: { value: string; label: string; language: string; parameters: number; header_type: string; has_image: boolean }[] }> {
+    const rows = await this.mongo.campaignTemplates
+      .find({ ...ALIVE, status: 'APPROVED', header_type: { $in: [...SENDABLE_HEADER_TYPES] } })
+      .sort({ name: 1 })
+      .toArray();
     return {
-      items: rows.map((row) => ({ value: row._id.toHexString(), label: row.name, language: row.language, parameters: countParameters(row.body_text) })),
+      items: rows.map((row) => ({
+        value: row._id.toHexString(),
+        label: row.name,
+        language: row.language,
+        parameters: countParameters(row.body_text),
+        header_type: row.header_type,
+        has_image: Boolean(row.header_image),
+      })),
     };
+  }
+
+  /** Guarda la imagen del encabezado (ejemplo para Meta y la que usan las campañas por defecto). */
+  async saveHeaderImage(id: string, file: Express.Multer.File | undefined, actorId: number) {
+    const current = await this.get(id);
+    if (current.header_type !== 'IMAGE') throw new BadRequest('La plantilla no tiene encabezado de imagen (header_type IMAGE)');
+    const stored = await this.storage.saveImage(`templates/${current._id.toHexString()}`, file);
+    await this.mongo.campaignTemplates.updateOne({ _id: current._id }, { $set: { header_image: stored, update_at: new Date(), update_by: actorId } });
+    await this.storage.remove(current.header_image);
+    return this.get(id);
+  }
+
+  async removeHeaderImage(id: string, actorId: number) {
+    const current = await this.get(id);
+    if (!current.header_image) throw new NotFound('La plantilla no tiene imagen guardada');
+    await this.mongo.campaignTemplates.updateOne({ _id: current._id }, { $set: { header_image: null, update_at: new Date(), update_by: actorId } });
+    await this.storage.remove(current.header_image);
+    return this.get(id);
+  }
+
+  async headerImage(id: string) {
+    const current = await this.get(id);
+    return this.storage.stream(current.header_image);
+  }
+
+  /** Cómo se verá la plantilla, con los valores de ejemplo (o por defecto) de sus variables. */
+  async preview(id: string): Promise<TemplatePreview> {
+    const template = await this.get(id);
+    const image = { url: template.header_image ? templateImagePath(template._id.toHexString()) : null, source: template.header_image ? ('template' as const) : null };
+    const example = (variable: CampaignVariableDoc) => variable.default_value || `[${variable.name}]`;
+    // Variables en el orden de sus huecos (cualquier variable en cualquier {{n}}).
+    const slots = templateSlots(template);
+    if (slots.length > 0 && slots.length === template.variables.length) {
+      const params = { header: [] as string[], body: [] as string[], buttons: {} as Record<number, string> };
+      slots.forEach((slot, index) => {
+        const text = example(template.variables[index]);
+        if (slot.component === 'header') params.header.push(text);
+        else if (slot.component === 'body') params.body.push(text);
+        else params.buttons[slot.position] = text;
+      });
+      return renderPreview(template, params, image);
+    }
+    const sample = (component: string, count: number) =>
+      Array.from({ length: count }, (_, index) => {
+        const variable = template.variables.find((item) => item.component === component && item.position === index + 1);
+        return variable?.default_value || (variable ? `[${variable.name}]` : `{{${index + 1}}}`);
+      });
+    const buttons: Record<number, string> = {};
+    for (const variable of template.variables.filter((item) => item.component === 'button')) {
+      buttons[variable.position] = variable.default_value || `[${variable.name}]`;
+    }
+    return renderPreview(
+      template,
+      { header: sample('header', countParameters(template.header_text)), body: sample('body', countParameters(template.body_text)), buttons },
+      image,
+    );
   }
 
   async get(id: string | ObjectId): Promise<CampaignTemplateDoc & { variables: CampaignVariableDoc[] }> {
@@ -107,7 +186,10 @@ export class TemplatesService {
       throw new Conflict(`La plantilla está ${current.status} en Meta: solo se pueden cambiar sus variables`);
     }
     if (body.category !== undefined) changes.category = body.category;
-    if (body.header_type !== undefined) changes.header_type = body.header_type;
+    if (body.header_type !== undefined) {
+      changes.header_type = body.header_type;
+      if (body.header_type !== 'IMAGE' && current.header_image) changes.header_image = null;
+    }
     if (body.header_text !== undefined) changes.header_text = body.header_text?.trim() || null;
     if (body.body_text !== undefined) changes.body_text = body.body_text;
     if (body.footer_text !== undefined) changes.footer_text = body.footer_text?.trim() || null;
@@ -115,6 +197,7 @@ export class TemplatesService {
     if (body.variable_ids !== undefined) changes.variable_ids = await this.variableIds(body.variable_ids);
     if (Object.keys(changes).length === 0) throw new BadRequest('No hay campos por actualizar');
     await this.mongo.campaignTemplates.updateOne({ _id: current._id }, { $set: { ...changes, update_at: new Date(), update_by: actorId } });
+    if (changes.header_image === null) await this.storage.remove(current.header_image);
     return this.get(id);
   }
 
@@ -126,14 +209,17 @@ export class TemplatesService {
     return { message: `Plantilla ${current.name} eliminada` };
   }
 
-  /** Envía la plantilla a revisión de Meta (encabezado de texto; las de imagen/video se crean en Meta y se sincronizan). */
+  /** Envía la plantilla a revisión de Meta. Con encabezado de imagen sube antes la imagen guardada como ejemplo. */
   async submit(id: string, actorId: number) {
     const template = await this.get(id);
     if (!['LOCAL', 'REJECTED'].includes(template.status)) {
       throw new Conflict(`La plantilla ya está en Meta (${template.status})`);
     }
-    if (['IMAGE', 'VIDEO', 'DOCUMENT'].includes(template.header_type)) {
-      throw new BadRequest('Las plantillas con encabezado multimedia se crean en Meta Business Manager y luego se sincronizan');
+    if (!sendableHeader(template.header_type)) {
+      throw new BadRequest('Solo se envían a revisión plantillas sin encabezado, con texto o con imagen');
+    }
+    if (template.header_type === 'IMAGE' && !template.header_image) {
+      throw new BadRequest('Sube la imagen del encabezado antes de enviar la plantilla a Meta');
     }
     const example = (component: string, count: number) =>
       Array.from({ length: count }, (_, index) => {
@@ -141,6 +227,14 @@ export class TemplatesService {
         return variable?.default_value || variable?.name || `valor${index + 1}`;
       });
     const components: unknown[] = [];
+    if (template.header_type === 'IMAGE' && template.header_image) {
+      const handle = await this.meta.uploadTemplateExample({
+        buffer: await this.storage.read(template.header_image),
+        mimetype: template.header_image.mime_type,
+        name: template.header_image.name || template.header_image.file.split('/').pop()!,
+      });
+      components.push({ type: 'HEADER', format: 'IMAGE', example: { header_handle: [handle] } });
+    }
     if (template.header_type === 'TEXT' && template.header_text) {
       const count = countParameters(template.header_text);
       components.push({ type: 'HEADER', format: 'TEXT', text: template.header_text, ...(count ? { example: { header_text: example('header', count) } } : {}) });
@@ -155,6 +249,8 @@ export class TemplatesService {
           type: button.type,
           text: button.text,
           ...(button.url ? { url: button.url } : {}),
+          // Meta exige un ejemplo de la URL completa cuando el botón lleva {{1}}; sin él rechaza la plantilla.
+          ...(button.type === 'URL' && countParameters(button.url) > 0 ? { example: [renderPositional(button.url, [URL_EXAMPLE])] } : {}),
           ...(button.phone_number ? { phone_number: button.phone_number } : {}),
         })),
       });

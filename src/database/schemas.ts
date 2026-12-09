@@ -20,6 +20,7 @@ export const COLLECTIONS = {
   campaign_variables: 'campaign_variables',
   campaign_categories: 'campaign_categories',
   campaign_recipients: 'campaign_recipients',
+  campaign_status_buffer: 'campaign_status_buffer',
   quick_responses: 'quick_responses',
   products: 'products',
 } as const;
@@ -289,7 +290,24 @@ export const mapNodeStatusSchema: CollectionSchema = {
 export const CAMPAIGN_STATUSES = ['draft', 'scheduled', 'running', 'paused', 'completed', 'cancelled', 'failed'] as const;
 export type CampaignStatus = (typeof CAMPAIGN_STATUSES)[number];
 
-export const RECIPIENT_STATUSES = ['pending', 'sent', 'delivered', 'read', 'failed', 'skipped'] as const;
+/**
+ * Estado de cada destinatario (uno solo, el más avanzado):
+ * pending (sin enviar) → sent (Meta lo aceptó, sin confirmar entrega) → delivered (le llegó, no lo ha visto)
+ * → read (lo vio, no respondió) → replied (respondió). failed: no le llegó (ver error_code). skipped: no se envió.
+ */
+export const RECIPIENT_STATUSES = ['pending', 'sent', 'delivered', 'read', 'replied', 'failed', 'skipped'] as const;
+
+/** Archivo guardado por ms-message (imagen del encabezado). */
+const STORED_FILE = {
+  bsonType: ['object', 'null'],
+  properties: {
+    file: { bsonType: 'string' },
+    name: { bsonType: ['string', 'null'] },
+    mime_type: { bsonType: 'string' },
+    size: { bsonType: ['int', 'long'] },
+    uploaded_at: { bsonType: 'date' },
+  },
+};
 export type RecipientStatus = (typeof RECIPIENT_STATUSES)[number];
 
 export const campaignSchema: CollectionSchema = {
@@ -303,7 +321,9 @@ export const campaignSchema: CollectionSchema = {
         description: { bsonType: ['string', 'null'] },
         status: { bsonType: 'string', enum: [...CAMPAIGN_STATUSES] },
         program_at: DATE_OR_NULL,
-        header_media_url: { bsonType: ['string', 'null'] },
+        header_media_url: { bsonType: ['string', 'null'], description: 'Link público (HTTPS) de la imagen; si falta se usa la imagen guardada' },
+        header_image: { ...STORED_FILE, description: 'Imagen del encabezado de esta campaña (si falta, la de la plantilla)' },
+        header_media: { bsonType: ['array', 'null'], description: 'Imagen ya subida a Meta por número: { phone_number_id, media_id, uploaded_at }' },
         daily_shipping_rate: { bsonType: ['int', 'long', 'null'], description: 'Máximo de envíos por día' },
         template_id: { bsonType: 'objectId' },
         product_id: { bsonType: ['objectId', 'null'], description: 'Número que envía la campaña (null: el producto principal)' },
@@ -313,6 +333,7 @@ export const campaignSchema: CollectionSchema = {
         total_received: { bsonType: ['int', 'long'] },
         total_read: { bsonType: ['int', 'long'] },
         total_failed: { bsonType: ['int', 'long'] },
+        total_replied: { bsonType: ['int', 'long'] },
         init_at: DATE_OR_NULL,
         end_at: DATE_OR_NULL,
         ...AUDIT,
@@ -325,7 +346,10 @@ export const campaignSchema: CollectionSchema = {
   ],
 };
 
-export const TEMPLATE_HEADER_TYPES = ['NONE', 'TEXT', 'IMAGE', 'VIDEO', 'DOCUMENT'] as const;
+/** Lo que puede traer una plantilla sincronizada de Meta. */
+export const TEMPLATE_HEADER_TYPES = ['NONE', 'TEXT', 'IMAGE', 'VIDEO', 'DOCUMENT', 'LOCATION'] as const;
+/** Encabezados que se crean y se envían desde aquí: sin encabezado, texto o imagen. */
+export const SENDABLE_HEADER_TYPES = ['NONE', 'TEXT', 'IMAGE'] as const;
 export const TEMPLATE_CATEGORIES = ['MARKETING', 'UTILITY', 'AUTHENTICATION'] as const;
 
 export const campaignTemplateSchema: CollectionSchema = {
@@ -343,6 +367,7 @@ export const campaignTemplateSchema: CollectionSchema = {
         rejection_reason: { bsonType: ['string', 'null'] },
         header_type: { bsonType: 'string', enum: [...TEMPLATE_HEADER_TYPES] },
         header_text: { bsonType: ['string', 'null'] },
+        header_image: { ...STORED_FILE, description: 'Imagen del encabezado: ejemplo para Meta e imagen por defecto de las campañas' },
         body_text: { bsonType: 'string', minLength: 1 },
         footer_text: { bsonType: ['string', 'null'] },
         buttons: { bsonType: ['array', 'null'] },
@@ -355,7 +380,8 @@ export const campaignTemplateSchema: CollectionSchema = {
 };
 
 export const VARIABLE_COMPONENTS = ['header', 'body', 'button'] as const;
-export const VARIABLE_ORIGINS = ['static', 'service', 'client', 'recipient'] as const;
+/** `request`: el valor lo manda quien llama a POST /campaigns/templates/send (p. ej. el token de ms-verification). */
+export const VARIABLE_ORIGINS = ['static', 'service', 'client', 'recipient', 'request'] as const;
 
 export const campaignVariableSchema: CollectionSchema = {
   collection: COLLECTIONS.campaign_variables,
@@ -413,9 +439,14 @@ export const campaignRecipientSchema: CollectionSchema = {
         status: { bsonType: 'string', enum: [...RECIPIENT_STATUSES] },
         message_id: { bsonType: ['string', 'null'] },
         error: { bsonType: ['string', 'null'] },
+        error_code: { bsonType: ['int', 'long', 'null'], description: 'Código de error de Meta (131026, 131049…)' },
+        error_reason: { bsonType: ['string', 'null'], description: 'Motivo legible de por qué no le llegó' },
         sent_at: DATE_OR_NULL,
         delivered_at: DATE_OR_NULL,
         read_at: DATE_OR_NULL,
+        replied_at: DATE_OR_NULL,
+        reply: { bsonType: ['string', 'null'], description: 'Primera respuesta del cliente' },
+        reply_message_id: { bsonType: ['string', 'null'] },
         failed_at: DATE_OR_NULL,
         create_at: { bsonType: 'date' },
         update_at: DATE_OR_NULL,
@@ -427,6 +458,32 @@ export const campaignRecipientSchema: CollectionSchema = {
     { keys: { campaign_id: 1, status: 1 }, options: { name: 'idx_campaign_recipient_status' } },
     { keys: { message_id: 1 }, options: { sparse: true, name: 'idx_campaign_recipient_message_id' } },
     { keys: { campaign_id: 1, sent_at: 1 }, options: { name: 'idx_campaign_recipient_sent_at' } },
+    { keys: { phone: 1, sent_at: -1 }, options: { name: 'idx_campaign_recipient_phone_sent_at' } },
+  ],
+};
+
+/**
+ * Estados de Meta que llegaron antes de guardar el wamid del destinatario (el webhook puede ganarle a la
+ * escritura). Se reaplican al guardar el envío y se borran solos a la hora.
+ */
+export const campaignStatusBufferSchema: CollectionSchema = {
+  collection: COLLECTIONS.campaign_status_buffer,
+  validator: {
+    $jsonSchema: {
+      bsonType: 'object',
+      required: ['message_id', 'status', 'create_at'],
+      properties: {
+        message_id: { bsonType: 'string' },
+        status: { bsonType: 'string' },
+        error: { bsonType: ['object', 'null'] },
+        timestamp: DATE_OR_NULL,
+        create_at: { bsonType: 'date' },
+      },
+    },
+  },
+  indexes: [
+    { keys: { message_id: 1 }, options: { name: 'idx_campaign_status_buffer_message_id' } },
+    { keys: { create_at: 1 }, options: { expireAfterSeconds: 3600, name: 'ttl_campaign_status_buffer' } },
   ],
 };
 
@@ -511,5 +568,6 @@ export const ALL_SCHEMAS: CollectionSchema[] = [
   campaignVariableSchema,
   campaignCategorySchema,
   campaignRecipientSchema,
+  campaignStatusBufferSchema,
   quickResponseSchema,
 ];

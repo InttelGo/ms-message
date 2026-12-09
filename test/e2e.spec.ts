@@ -4,7 +4,7 @@
  */
 import { createServer, IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { MongoClient } from 'mongodb';
+import { MongoClient, ObjectId } from 'mongodb';
 import request from 'supertest';
 import { io as connect, Socket } from 'socket.io-client';
 import type { NestExpressApplication } from '@nestjs/platform-express';
@@ -44,6 +44,9 @@ const SERVICE = {
   phones: [{ id: 1, number: '3001112233' }],
 };
 
+/** Segundo servicio: su número no tiene WhatsApp (Meta responde 131026). */
+const SERVICE_NO_WHATSAPP = { ...SERVICE, id: 51, account_number: 51, client_id: 16, client: { id: 16, identification: '1002', full_name: 'Luis Gil' }, phones: [{ id: 2, number: '3105556677' }] };
+
 function stub(req: IncomingMessage, res: ServerResponse, raw: string): void {
   const url = new URL(req.url ?? '/', 'http://stub');
   const body = raw ? (() => { try { return JSON.parse(raw); } catch { return raw; } })() : null;
@@ -55,10 +58,13 @@ function stub(req: IncomingMessage, res: ServerResponse, raw: string): void {
   if (url.pathname === '/api/v1/service/search') {
     const filter = body?.filters?.[0];
     const values: unknown[] = Array.isArray(filter?.value) ? filter.value : [filter?.value];
-    const match =
-      (filter?.column === 'number' && values.includes('3001112233')) ||
-      (filter?.column === 'id' && values.map(Number).includes(50));
-    return json(200, { success: true, data: { services: match ? [SERVICE] : [], total: match ? 1 : 0, hasMore: false } });
+    const found =
+      filter?.column === 'number' && values.includes('3001112233')
+        ? [SERVICE]
+        : filter?.column === 'id'
+          ? [SERVICE, SERVICE_NO_WHATSAPP].filter((service) => values.map(Number).includes(service.id))
+          : [];
+    return json(200, { success: true, data: { services: found, total: found.length, hasMore: false } });
   }
   if (url.pathname === '/api/v1/user/search') {
     return json(200, { success: true, data: { users: [{ id: 7, username: 'asesor', firstName: 'Laura', firstLastName: 'Gómez', color: '#1565C0' }] } });
@@ -74,6 +80,7 @@ function stub(req: IncomingMessage, res: ServerResponse, raw: string): void {
   }
   if (url.pathname === '/graph/123/messages' || url.pathname === '/graph/456/messages') {
     if (body?.status === 'read') return json(200, { success: true });
+    if (body?.to === '573105556677') return json(400, { error: { message: '(#131026) Message Undeliverable', code: 131026 } });
     return json(200, { messaging_product: 'whatsapp', messages: [{ id: `wamid.out.${++wamid}` }] });
   }
   if (url.pathname === '/graph/123' || url.pathname === '/graph/456') {
@@ -86,6 +93,14 @@ function stub(req: IncomingMessage, res: ServerResponse, raw: string): void {
       status: id === '456' && !registered456 ? 'PENDING' : 'CONNECTED',
       code_verification_status: 'VERIFIED',
     });
+  }
+  if (url.pathname === '/graph/123/media' && req.method === 'POST') {
+    return json(200, { id: `media.${calls.filter((call) => call.path === '/graph/123/media').length}` });
+  }
+  if (url.pathname === '/graph/app-1/uploads' && req.method === 'POST') return json(200, { id: 'upload:abc' });
+  if (url.pathname === '/graph/upload:abc' && req.method === 'POST') return json(200, { h: 'handle-imagen' });
+  if (url.pathname === '/graph/waba/message_templates' && req.method === 'POST') {
+    return json(200, { id: '1000', status: 'PENDING', category: 'MARKETING' });
   }
   if (url.pathname === '/graph/456/register' && req.method === 'POST') {
     if (body?.pin !== '123456') return json(400, { error: { message: 'PIN incorrecto', code: 133005 } });
@@ -161,6 +176,8 @@ describe('ms-message (e2e)', () => {
       META_WABA_ID: 'waba',
       META_VERIFY_TOKEN: 'verify-me',
       META_APP_SECRET: '',
+      META_APP_ID: 'app-1',
+      CAMPAIGN_MEDIA_DIRECTORY: `/tmp/ms-message-e2e-media-${Date.now()}`,
       META_SEND_READ_RECEIPTS: 'false',
       BOT_ENABLED: 'true',
       CHAT_SCHEDULE_FILE: 'config/does-not-exist.json',
@@ -452,7 +469,7 @@ describe('ms-message (e2e)', () => {
     expect(calls.filter((call) => call.path === '/graph/123/messages').slice(before)).toHaveLength(0);
   });
 
-  it('envía una campaña con plantilla aprobada y cuenta las entregas', async () => {
+  it('envía una campaña solo a teléfonos de servicios y mide entregas, fallas y respuestas', async () => {
     const actor = { 'X-User-Id': '7' };
     const sync = await request(app.getHttpServer()).post('/api/v1/message/campaigns/templates/sync').set(actor).expect(200);
     expect(sync.body.data).toMatchObject({ created: 1, total: 1 });
@@ -466,8 +483,15 @@ describe('ms-message (e2e)', () => {
       .set(actor)
       .send({ component: 'body', name: 'codigo_cuenta', position: 2, origin_type: 'service', origin_field: 'code' })
       .expect(201);
+    // Las variables del servicio (y el nombre del cliente desde el servicio) quedan sembradas.
+    const seeded = await request(app.getHttpServer())
+      .post('/api/v1/message/campaigns/variables/search')
+      .send({ filters: [{ column: 'name', operator: 'equals', value: 'cliente_nombre' }] })
+      .expect(200);
+    expect(seeded.body.data.items[0]).toMatchObject({ origin_type: 'service', origin_field: 'client.full_name' });
     const templates = await request(app.getHttpServer()).get('/api/v1/message/campaigns/templates/select').expect(200);
-    const templateId = templates.body.data.items[0].value;
+    // hello_world también está (sembrada): se toma la de Meta por nombre.
+    const templateId = templates.body.data.items.find((item: any) => item.label.startsWith('promo_internet')).value;
     await request(app.getHttpServer())
       .put(`/api/v1/message/campaigns/templates/${templateId}`)
       .set(actor)
@@ -476,13 +500,19 @@ describe('ms-message (e2e)', () => {
     const locked = await request(app.getHttpServer()).put(`/api/v1/message/campaigns/templates/${templateId}`).set(actor).send({ body_text: 'otro' });
     expect(locked.status).toBe(409);
 
+    // Solo teléfonos de servicios: los sueltos se rechazan.
+    const loose = await request(app.getHttpServer())
+      .post('/api/v1/message/campaigns/categories')
+      .set(actor)
+      .send({ name: 'Sueltos', phones: ['3109998877'] });
+    expect(loose.status).toBe(400);
     const category = await request(app.getHttpServer())
       .post('/api/v1/message/campaigns/categories')
       .set(actor)
-      .send({ name: 'Centro', service_ids: [50], phones: ['3109998877'] })
+      .send({ name: 'Centro', service_ids: [50, 51] })
       .expect(201);
-    const preview = await request(app.getHttpServer()).get(`/api/v1/message/campaigns/categories/${category.body.data.id}/audience`).expect(200);
-    expect(preview.body.data.total).toBe(2);
+    const audience = await request(app.getHttpServer()).get(`/api/v1/message/campaigns/categories/${category.body.data.id}/audience`).expect(200);
+    expect(audience.body.data.total).toBe(2);
 
     const campaign = await request(app.getHttpServer())
       .post('/api/v1/message/campaigns')
@@ -490,37 +520,266 @@ describe('ms-message (e2e)', () => {
       .send({ name: 'Promo noviembre', template_id: templateId, category_ids: [category.body.data.id] })
       .expect(201);
     const id = campaign.body.data.id;
+
+    // Vista previa en borrador: con los datos del primer servicio.
+    const preview = await request(app.getHttpServer()).get(`/api/v1/message/campaigns/${id}/preview`).expect(200);
+    expect(preview.body.data).toMatchObject({
+      header: { type: 'NONE' },
+      body: 'Hola Ana Pérez, tu cuenta 1C0050 tiene una promoción.',
+      recipient: { phone: WA_ID, service_id: 50 },
+    });
+
     const started = await request(app.getHttpServer()).post(`/api/v1/message/campaigns/${id}/start`).set(actor).expect(200);
     expect(started.body.data).toMatchObject({ status: 'running', total_recipients: 2, total_pending: 2 });
+
+    // Meta avisa "entregado" antes de que se guarde el envío: queda en espera y se aplica al guardarlo.
+    const nextWamid = `wamid.out.${wamid + 1}`;
+    await webhook({ statuses: [{ id: nextWamid, status: 'delivered', timestamp: String(Math.floor(Date.now() / 1000)) }] }).expect(200);
 
     const { CampaignWorker } = await import('../src/campaigns/campaign.worker');
     await app.get(CampaignWorker).tick();
 
     const templateCalls = calls.filter((call) => call.path === '/graph/123/messages' && call.body?.type === 'template');
-    const toClient = templateCalls.find((call) => call.body.to === WA_ID);
-    expect(toClient?.body.template).toMatchObject({
+    expect(templateCalls.find((call) => call.body.to === WA_ID)?.body.template).toMatchObject({
       name: 'promo_internet',
       language: { code: 'es' },
       components: [{ type: 'body', parameters: [{ type: 'text', text: 'Ana Pérez' }, { type: 'text', text: '1C0050' }] }],
     });
-    expect(templateCalls.find((call) => call.body.to === '573109998877')?.body.template.components[0].parameters).toEqual([
-      { type: 'text', text: 'cliente' },
-      { type: 'text', text: '-' },
-    ]);
 
-    // La plantilla quedó en el chat del cliente que ya tenía conversación.
     const timeline = await request(app.getHttpServer()).get(`/api/v1/message/conversations/${conversationId}/messages`).query({ limit: 50 }).expect(200);
-    expect(timeline.body.data.items.pop()).toMatchObject({ type: 'template', content: 'Hola Ana Pérez, tu cuenta 1C0050 tiene una promoción.' });
+    expect(timeline.body.data.items.pop()).toMatchObject({
+      type: 'template',
+      content: 'Hola Ana Pérez, tu cuenta 1C0050 tiene una promoción.',
+      // La plantilla queda como la vio el cliente, para mostrarla igual en el chat.
+      template: { name: 'promo_internet', preview: { header: { type: 'NONE' }, body: 'Hola Ana Pérez, tu cuenta 1C0050 tiene una promoción.', buttons: [] } },
+    });
+
+    // Desde el chat: la plantilla llega con las variables llenas con los datos del cliente de la conversación.
+    const draft = await request(app.getHttpServer()).get(`/api/v1/message/conversations/${conversationId}/templates/${templateId}`).expect(200);
+    expect(draft.body.data).toMatchObject({
+      name: 'promo_internet',
+      body_text: 'Hola {{1}}, tu cuenta {{2}} tiene una promoción.',
+      parameters: { header: [], body: ['Ana Pérez', '1C0050'] },
+      labels: { body: ['nombre_cliente', 'codigo_cuenta'] },
+    });
+    // El asesor cambia un valor y la envía.
+    const sentTemplate = await request(app.getHttpServer())
+      .post(`/api/v1/message/conversations/${conversationId}/messages`)
+      .set(actor)
+      .send({ type: 'template', template_id: templateId, parameters: ['Ana', '1C0050'], header_parameters: [], button_parameters: {} })
+      .expect(201);
+    expect(sentTemplate.body.data.message).toMatchObject({
+      type: 'template',
+      content: 'Hola Ana, tu cuenta 1C0050 tiene una promoción.',
+      template: { name: 'promo_internet', preview: { body: 'Hola Ana, tu cuenta 1C0050 tiene una promoción.' } },
+    });
+    expect(calls.filter((call) => call.path === '/graph/123/messages' && call.body?.type === 'template').pop()?.body).toMatchObject({
+      to: WA_ID,
+      template: { name: 'promo_internet', components: [{ type: 'body', parameters: [{ type: 'text', text: 'Ana' }, { type: 'text', text: '1C0050' }] }] },
+    });
 
     const recipients = await request(app.getHttpServer()).get(`/api/v1/message/campaigns/${id}/recipients`).expect(200);
-    const sentId = recipients.body.data.items.find((item: any) => item.phone === WA_ID).message_id;
-    await webhook({ statuses: [{ id: sentId, status: 'delivered' }] }).expect(200);
-    await webhook({ statuses: [{ id: sentId, status: 'read' }] }).expect(200);
-    await webhook({ statuses: [{ id: sentId, status: 'read' }] }).expect(200);
+    const toClient = recipients.body.data.items.find((item: any) => item.phone === WA_ID);
+    expect(toClient).toMatchObject({ status: 'delivered', message_id: nextWamid });
+    expect(toClient.delivered_at).toBeTruthy();
+    // A quién no le llegó y por qué.
+    expect(recipients.body.data.items.find((item: any) => item.phone === '573105556677')).toMatchObject({
+      status: 'failed',
+      error_code: 131026,
+      error_reason: 'El número no tiene WhatsApp o no puede recibir el mensaje',
+    });
+
+    // El cliente responde (sin haber llegado "read": tiene apagadas las confirmaciones de lectura).
+    await inbound('wamid.in.campaign.reply', 'Me interesa la promo').expect(200);
+    // Un "read" que llega después no lo baja de "respondió".
+    await webhook({ statuses: [{ id: nextWamid, status: 'read' }] }).expect(200);
+
+    const replied = await request(app.getHttpServer())
+      .post(`/api/v1/message/campaigns/${id}/recipients/search`)
+      .send({ filters: [{ column: 'status', operator: 'equals', value: 'replied' }] })
+      .expect(200);
+    expect(replied.body.data.items).toHaveLength(1);
+    expect(replied.body.data.items[0]).toMatchObject({ phone: WA_ID, reply: 'Me interesa la promo', reply_message_id: 'wamid.in.campaign.reply' });
+    expect(replied.body.data.items[0].read_at).toBeTruthy();
+
+    const stats = await request(app.getHttpServer()).get(`/api/v1/message/campaigns/${id}/stats`).expect(200);
+    expect(stats.body.data).toMatchObject({
+      total: 2,
+      replied: 1,
+      failed: 1,
+      summary: { not_delivered: 1, unconfirmed: 0, delivered: 0, read: 0, replied: 1 },
+      rates: { delivered: 50, replied: 100 },
+      failure_reasons: [{ code: 131026, reason: 'El número no tiene WhatsApp o no puede recibir el mensaje', total: 1 }],
+    });
 
     await app.get(CampaignWorker).tick();
     const done = await request(app.getHttpServer()).get(`/api/v1/message/campaigns/${id}`).expect(200);
-    expect(done.body.data).toMatchObject({ status: 'completed', total_sent: 2, total_received: 1, total_read: 1, total_failed: 0, total_pending: 0 });
+    expect(done.body.data).toMatchObject({
+      status: 'completed',
+      total_sent: 1,
+      total_received: 1,
+      total_read: 1,
+      total_replied: 1,
+      total_failed: 1,
+      total_pending: 0,
+    });
+  });
+
+  it('plantillas con imagen en el encabezado: guarda la imagen, la previsualiza y la envía por media_id', async () => {
+    const actor = { 'X-User-Id': '7' };
+    const video = await request(app.getHttpServer())
+      .post('/api/v1/message/campaigns/templates')
+      .set(actor)
+      .send({ name: 'promo_video', category: 'MARKETING', header_type: 'VIDEO', body_text: 'Mira el video' });
+    expect(video.status).toBe(400);
+
+    const created = await request(app.getHttpServer())
+      .post('/api/v1/message/campaigns/templates')
+      .set(actor)
+      .send({ name: 'promo_imagen', category: 'MARKETING', header_type: 'IMAGE', body_text: 'Nueva promoción', footer_text: 'Inttelgo', buttons: [{ type: 'QUICK_REPLY', text: 'Me interesa' }] })
+      .expect(201);
+    const templateId = created.body.data.id;
+    // Sin imagen no se envía a Meta.
+    expect((await request(app.getHttpServer()).post(`/api/v1/message/campaigns/templates/${templateId}/submit`).set(actor)).status).toBe(400);
+    // Solo JPG o PNG.
+    const text = await request(app.getHttpServer())
+      .post(`/api/v1/message/campaigns/templates/${templateId}/header-image`)
+      .set(actor)
+      .attach('file', Buffer.from('no soy imagen'), 'nota.png');
+    expect(text.status).toBe(400);
+
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 1)]);
+    const saved = await request(app.getHttpServer())
+      .post(`/api/v1/message/campaigns/templates/${templateId}/header-image`)
+      .set(actor)
+      .attach('file', png, 'promo.png')
+      .expect(200);
+    expect(saved.body.data.header_image).toMatchObject({ mime_type: 'image/png', size: png.length, name: 'promo.png' });
+    const image = await request(app.getHttpServer()).get(`/api/v1/message/campaigns/templates/${templateId}/header-image`).expect(200);
+    expect(image.headers['content-type']).toBe('image/png');
+    expect(Buffer.compare(image.body, png)).toBe(0);
+
+    const preview = await request(app.getHttpServer()).get(`/api/v1/message/campaigns/templates/${templateId}/preview`).expect(200);
+    expect(preview.body.data).toMatchObject({
+      header: { type: 'IMAGE', image_url: `/campaigns/templates/${templateId}/header-image`, source: 'template' },
+      body: 'Nueva promoción',
+      footer: 'Inttelgo',
+      buttons: [{ type: 'QUICK_REPLY', text: 'Me interesa' }],
+    });
+
+    // A revisión con la imagen como ejemplo (subida reanudable de la app de Meta).
+    const submitted = await request(app.getHttpServer()).post(`/api/v1/message/campaigns/templates/${templateId}/submit`).set(actor).expect(200);
+    expect(submitted.body.data.status).toBe('PENDING');
+    const createCall = calls.filter((call) => call.path === '/graph/waba/message_templates' && call.method === 'POST').pop();
+    expect(createCall?.body.components[0]).toEqual({ type: 'HEADER', format: 'IMAGE', example: { header_handle: ['handle-imagen'] } });
+
+    await mongo.db(DATABASE).collection('campaign_templates').updateOne({ name: 'promo_imagen' }, { $set: { status: 'APPROVED' } });
+    const category = await request(app.getHttpServer()).post('/api/v1/message/campaigns/categories').set(actor).send({ name: 'Solo Ana', service_ids: [50] }).expect(201);
+    const campaign = await request(app.getHttpServer())
+      .post('/api/v1/message/campaigns')
+      .set(actor)
+      .send({ name: 'Promo con imagen', template_id: templateId, category_ids: [category.body.data.id] })
+      .expect(201);
+    const campaignPreview = await request(app.getHttpServer()).get(`/api/v1/message/campaigns/${campaign.body.data.id}/preview`).expect(200);
+    expect(campaignPreview.body.data.header).toMatchObject({ type: 'IMAGE', source: 'template' });
+
+    await request(app.getHttpServer()).post(`/api/v1/message/campaigns/${campaign.body.data.id}/start`).set(actor).expect(200);
+    const mediaBefore = calls.filter((call) => call.path === '/graph/123/media').length;
+    const { CampaignWorker } = await import('../src/campaigns/campaign.worker');
+    await app.get(CampaignWorker).tick();
+    const sent = calls.filter((call) => call.path === '/graph/123/messages' && call.body?.template?.name === 'promo_imagen').pop();
+    expect(calls.filter((call) => call.path === '/graph/123/media').length).toBe(mediaBefore + 1);
+    expect(sent?.body.template.components[0]).toEqual({ type: 'header', parameters: [{ type: 'image', image: { id: `media.${mediaBefore + 1}` } }] });
+  });
+
+  it('envía una plantilla con botón URL dinámico a un solo número (enlace de verificación)', async () => {
+    const actor = { 'X-User-Id': '7' };
+    // La siembra la crea LOCAL, con sus tres variables y el botón de SEED_VERIFICATION_URL; aquí se reemplaza.
+    const templates = mongo.db(DATABASE).collection('campaign_templates');
+    const seeded = await templates.findOne({ name: 'verificacion_identidad', language: 'es' });
+    expect(seeded).toMatchObject({ status: 'LOCAL', meta_template_id: null, header_type: 'TEXT' });
+    expect(seeded?.variable_ids).toHaveLength(3);
+    expect(seeded?.buttons[0]).toMatchObject({ type: 'URL', url: 'http://localhost:8040/v1/verificacion/public/{{1}}' });
+    expect(await templates.findOne({ name: 'hello_world', language: 'en_US' })).toMatchObject({ status: 'APPROVED' });
+    await templates.deleteOne({ _id: seeded!._id });
+    const created = await request(app.getHttpServer())
+      .post('/api/v1/message/campaigns/templates')
+      .set(actor)
+      .send({
+        name: 'verificacion_identidad',
+        category: 'UTILITY',
+        header_type: 'TEXT',
+        header_text: 'Verifica tu identidad',
+        body_text: 'Hola {{1}}, para firmar {{2}} necesitamos confirmar tu identidad. El enlace vence en 30 minutos.',
+        footer_text: 'Inttelgo · No compartas este enlace',
+        buttons: [{ type: 'URL', text: 'Verificar identidad', url: 'https://events.inttelgo.com/v1/verificacion/public/{{1}}' }],
+      })
+      .expect(201);
+    const templateId = created.body.data.id;
+
+    // A revisión: el botón URL lleva su ejemplo (Meta lo exige).
+    await request(app.getHttpServer()).post(`/api/v1/message/campaigns/templates/${templateId}/submit`).set(actor).expect(200);
+    const createCall = calls.filter((call) => call.path === '/graph/waba/message_templates' && call.method === 'POST').pop();
+    expect(createCall?.body.components.find((component: { type: string }) => component.type === 'BUTTONS').buttons[0]).toEqual({
+      type: 'URL',
+      text: 'Verificar identidad',
+      url: 'https://events.inttelgo.com/v1/verificacion/public/{{1}}',
+      example: ['https://events.inttelgo.com/v1/verificacion/public/mowAuWODnzHPuRR3AeH-qxxE74ALLPNyeMd2qz0K4BM'],
+    });
+
+    const send = (body: Record<string, unknown>) =>
+      request(app.getHttpServer()).post('/api/v1/message/campaigns/templates/send').set(actor).send(body);
+    const message = { template: 'verificacion_identidad', phone: '300 111 2233', body: ['Ana', 'el cambio de plan'], buttons: { '0': 'tok_123' } };
+    // Sin aprobar no sale; faltan valores: 400; sin X-User-Id: 400.
+    expect((await send(message)).status).toBe(400);
+    await mongo.db(DATABASE).collection('campaign_templates').updateOne({ _id: new ObjectId(templateId) }, { $set: { status: 'APPROVED' } });
+    expect((await send({ ...message, buttons: {} })).status).toBe(400);
+    expect((await send({ ...message, body: ['Ana'] })).status).toBe(400);
+    expect((await send({ ...message, phone: '12' })).status).toBe(400);
+    expect((await send({ ...message, template: 'no_existe' })).status).toBe(404);
+    expect((await request(app.getHttpServer()).post('/api/v1/message/campaigns/templates/send').send(message)).status).toBe(400);
+
+    const sent = await send({ ...message, body: ['Ana', ' '] }).expect(200);
+    expect(sent.body.data).toMatchObject({ to: WA_ID, template: 'verificacion_identidad' });
+    const call = calls.filter((item) => item.path === '/graph/123/messages' && item.body?.template?.name === 'verificacion_identidad').pop();
+    expect(call?.body).toMatchObject({ to: WA_ID, type: 'template' });
+    expect(call?.body.template.components).toEqual([
+      { type: 'body', parameters: [{ type: 'text', text: 'Ana' }, { type: 'text', text: '-' }] },
+      { type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: 'tok_123' }] },
+    ]);
+    // Por id también, y queda en el chat del cliente.
+    await send({ ...message, template: templateId }).expect(200);
+
+    // verificacion_token queda sembrada (origen request) y una campaña no puede usar la plantilla.
+    const seededToken = await request(app.getHttpServer())
+      .post('/api/v1/message/campaigns/variables/search')
+      .send({ filters: [{ column: 'name', operator: 'equals', value: 'verificacion_token' }] })
+      .expect(200);
+    expect(seededToken.body.data.items[0]).toMatchObject({ origin_type: 'request', origin_field: 'token' });
+    for (const [variable, field] of [['verificacion_nombre', 'name'], ['verificacion_titulo', 'title']]) {
+      const found = await request(app.getHttpServer())
+        .post('/api/v1/message/campaigns/variables/search')
+        .send({ filters: [{ column: 'name', operator: 'equals', value: variable }] })
+        .expect(200);
+      expect(found.body.data.items[0]).toMatchObject({ origin_type: 'request', origin_field: field });
+    }
+    await mongo.db(DATABASE).collection('campaign_templates').updateOne(
+      { _id: new ObjectId(templateId) },
+      { $set: { variable_ids: [new ObjectId(seededToken.body.data.items[0].id)] } },
+    );
+    const group = await request(app.getHttpServer()).post('/api/v1/message/campaigns/categories').set(actor).send({ name: 'Verificación', service_ids: [50] }).expect(201);
+    const blocked = await request(app.getHttpServer())
+      .post('/api/v1/message/campaigns')
+      .set(actor)
+      .send({ name: 'No debe salir', template_id: templateId, category_ids: [group.body.data.id] })
+      .expect(201);
+    const start = await request(app.getHttpServer()).post(`/api/v1/message/campaigns/${blocked.body.data.id}/start`).set(actor);
+    expect(start.status).toBe(400);
+    expect(start.body.error?.message ?? start.body.message).toContain('verificacion_token');
+    // El envío directo no usa variables: sigue saliendo con el token que llega.
+    await send(message).expect(200);
+    const messages = await request(app.getHttpServer()).get(`/api/v1/message/conversations/${conversationId}/messages`).query({ limit: 50 }).expect(200);
+    expect(JSON.stringify(messages.body.data)).toContain('para firmar el cambio de plan');
   });
 
   it('crea el producto principal con META_NUMBER_ID y le asigna las conversaciones', async () => {

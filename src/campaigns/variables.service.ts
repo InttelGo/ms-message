@@ -50,9 +50,9 @@ export class VariablesService {
     await this.ensureUnique(body.name);
     this.ensureOrigin(body.origin_type, body.origin_field, body.default_value);
     const { insertedId } = await this.mongo.campaignVariables.insertOne({
-      component: body.component,
+      component: body.component ?? 'body',
       name: body.name.trim(),
-      position: body.position,
+      position: body.position ?? 0,
       origin_type: body.origin_type,
       origin_field: body.origin_field?.trim() || null,
       default_value: body.default_value ?? null,
@@ -96,7 +96,7 @@ export class VariablesService {
 
   private ensureOrigin(origin: string, field: string | null | undefined, fallback: string | null | undefined): void {
     if (origin === 'static' && !fallback) throw new BadRequest('Una variable estática necesita default_value');
-    if (origin !== 'static' && !field?.trim()) throw new BadRequest('origin_field es obligatorio para variables que salen del servicio, cliente o destinatario');
+    if (origin !== 'static' && !field?.trim()) throw new BadRequest('origin_field es obligatorio para variables que salen del servicio, cliente, destinatario o de quien llama');
   }
 
   private async ensureUnique(name: string, exceptId?: string): Promise<void> {

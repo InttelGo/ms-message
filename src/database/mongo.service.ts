@@ -8,6 +8,7 @@ import type {
   CampaignCategoryDoc,
   CampaignDoc,
   CampaignRecipientDoc,
+  CampaignStatusBufferDoc,
   CampaignTemplateDoc,
   CampaignVariableDoc,
   ConversationDoc,
@@ -80,6 +81,9 @@ export class MongoService implements OnModuleInit, OnApplicationShutdown {
   }
   get campaignRecipients(): Collection<CampaignRecipientDoc> {
     return this.db.collection<CampaignRecipientDoc>(COLLECTIONS.campaign_recipients);
+  }
+  get campaignStatusBuffer(): Collection<CampaignStatusBufferDoc> {
+    return this.db.collection<CampaignStatusBufferDoc>(COLLECTIONS.campaign_status_buffer);
   }
 
   private async apply(schema: CollectionSchema): Promise<void> {

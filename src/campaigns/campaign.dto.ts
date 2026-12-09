@@ -7,6 +7,7 @@ import {
   IsIn,
   IsInt,
   IsNotEmpty,
+  IsObject,
   IsOptional,
   IsString,
   Matches,
@@ -14,8 +15,10 @@ import {
   MaxLength,
   Min,
   ValidateNested,
+  IsUrl,
+  ValidateIf,
 } from 'class-validator';
-import { RECIPIENT_STATUSES, TEMPLATE_CATEGORIES, TEMPLATE_HEADER_TYPES, VARIABLE_COMPONENTS, VARIABLE_ORIGINS } from '../database/schemas';
+import { RECIPIENT_STATUSES, SENDABLE_HEADER_TYPES, TEMPLATE_CATEGORIES, VARIABLE_COMPONENTS, VARIABLE_ORIGINS } from '../database/schemas';
 
 // ─── Plantillas ─────────────────────────────────────────────────────────────
 
@@ -53,9 +56,10 @@ export class CreateTemplateDto {
   @IsIn([...TEMPLATE_CATEGORIES])
   category: (typeof TEMPLATE_CATEGORIES)[number];
 
+  /** Solo sin encabezado, texto o imagen (la imagen se sube con POST /templates/:id/header-image). */
   @IsOptional()
-  @IsIn([...TEMPLATE_HEADER_TYPES])
-  header_type?: (typeof TEMPLATE_HEADER_TYPES)[number];
+  @IsIn([...SENDABLE_HEADER_TYPES], { message: 'header_type debe ser NONE, TEXT o IMAGE: las campañas solo envían texto o imagen en el encabezado' })
+  header_type?: (typeof SENDABLE_HEADER_TYPES)[number];
 
   @IsOptional()
   @IsString()
@@ -88,22 +92,69 @@ export class CreateTemplateDto {
 
 export class UpdateTemplateDto extends PartialType(OmitType(CreateTemplateDto, ['name', 'language'] as const)) {}
 
+// ─── Envío directo ──────────────────────────────────────────────────────────
+
+/**
+ * Una plantilla aprobada a un solo número con los valores que manda quien llama (p. ej. ms-verification con el
+ * enlace de verificación). `template` es el id o el nombre de la plantilla en Meta.
+ */
+export class SendTemplateDto {
+  @IsString()
+  @IsNotEmpty()
+  template: string;
+
+  /** Solo si hay dos plantillas con el mismo nombre en idiomas distintos. */
+  @IsOptional()
+  @IsString()
+  language?: string;
+
+  @IsString()
+  @IsNotEmpty()
+  phone: string;
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  header?: string[];
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  body?: string[];
+
+  /** Valor de cada botón URL dinámico, por índice del botón: {"0": "token"}. */
+  @IsOptional()
+  @IsObject()
+  buttons?: Record<string, string>;
+
+  /** Producto (número de WhatsApp) que envía; vacío = el principal. */
+  @IsOptional()
+  @IsString()
+  product_id?: string;
+}
+
 // ─── Variables ──────────────────────────────────────────────────────────────
 
 export class CreateVariableDto {
+  /**
+   * Opcional: la plantilla decide en qué {{n}} va cada variable (orden de `variable_ids`). Solo se usa en plantillas
+   * viejas cuyas variables no coinciden con sus huecos.
+   */
+  @IsOptional()
   @IsIn([...VARIABLE_COMPONENTS])
-  component: (typeof VARIABLE_COMPONENTS)[number];
+  component?: (typeof VARIABLE_COMPONENTS)[number];
 
   @IsString()
   @IsNotEmpty()
   @MaxLength(100)
   name: string;
 
+  @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(0)
   @Max(20)
-  position: number;
+  position?: number;
 
   @IsIn([...VARIABLE_ORIGINS])
   origin_type: (typeof VARIABLE_ORIGINS)[number];
@@ -148,11 +199,10 @@ export class CreateCategoryDto {
   @IsInt({ each: true })
   service_ids?: number[];
 
-  /** Teléfonos sueltos (carga de datos), con o sin indicativo. */
+  /** Ya no se admiten teléfonos sueltos: los envíos masivos solo van a los teléfonos de los servicios. */
   @IsOptional()
   @IsArray()
-  @ArrayMaxSize(20000)
-  @IsString({ each: true })
+  @ArrayMaxSize(0, { message: 'Los envíos masivos solo van a los teléfonos de los servicios: no se admiten teléfonos sueltos' })
   phones?: string[];
 
   /** Filtros de búsqueda de ms-service (mismo formato que su `POST /search`), p. ej. por barrio o estado. */
@@ -181,9 +231,13 @@ export class CreateCampaignDto {
   @IsDateString()
   program_at?: string | null;
 
-  /** Enlace público del archivo del encabezado (plantillas con IMAGE, VIDEO o DOCUMENT). */
+  /**
+   * Opcional: link público HTTPS de la imagen del encabezado (Meta la descarga). Si falta se usa la imagen
+   * guardada de la campaña o, si tampoco hay, la de la plantilla.
+   */
   @IsOptional()
-  @IsString()
+  @ValidateIf((_, value) => value !== null && value !== '')
+  @IsUrl({ protocols: ['https'], require_protocol: true }, { message: 'header_media_url debe ser un link público https://' })
   @MaxLength(2000)
   header_media_url?: string | null;
 
