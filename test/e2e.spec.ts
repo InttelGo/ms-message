@@ -696,7 +696,7 @@ describe('ms-message (e2e)', () => {
     const actor = { 'X-User-Id': '7' };
     // La siembra la crea LOCAL, con sus tres variables y el botón de SEED_VERIFICATION_URL; aquí se reemplaza.
     const templates = mongo.db(DATABASE).collection('campaign_templates');
-    const seeded = await templates.findOne({ name: 'verificacion_identidad', language: 'es' });
+    const seeded = await templates.findOne({ name: 'verificacion_identidad_v2', language: 'es' });
     expect(seeded).toMatchObject({ status: 'LOCAL', meta_template_id: null, header_type: 'TEXT' });
     expect(seeded?.variable_ids).toHaveLength(3);
     expect(seeded?.buttons[0]).toMatchObject({ type: 'URL', url: 'http://localhost:8040/v1/verificacion/public/{{1}}' });
@@ -706,7 +706,7 @@ describe('ms-message (e2e)', () => {
       .post('/api/v1/message/campaigns/templates')
       .set(actor)
       .send({
-        name: 'verificacion_identidad',
+        name: 'verificacion_identidad_v2',
         category: 'UTILITY',
         header_type: 'TEXT',
         header_text: 'Verifica tu identidad',
@@ -729,7 +729,7 @@ describe('ms-message (e2e)', () => {
 
     const send = (body: Record<string, unknown>) =>
       request(app.getHttpServer()).post('/api/v1/message/campaigns/templates/send').set(actor).send(body);
-    const message = { template: 'verificacion_identidad', phone: '300 111 2233', body: ['Ana', 'el cambio de plan'], buttons: { '0': 'tok_123' } };
+    const message = { template: 'verificacion_identidad_v2', phone: '300 111 2233', body: ['Ana', 'el cambio de plan'], buttons: { '0': 'tok_123' } };
     // Sin aprobar no sale; faltan valores: 400; sin X-User-Id: 400.
     expect((await send(message)).status).toBe(400);
     await mongo.db(DATABASE).collection('campaign_templates').updateOne({ _id: new ObjectId(templateId) }, { $set: { status: 'APPROVED' } });
@@ -740,8 +740,8 @@ describe('ms-message (e2e)', () => {
     expect((await request(app.getHttpServer()).post('/api/v1/message/campaigns/templates/send').send(message)).status).toBe(400);
 
     const sent = await send({ ...message, body: ['Ana', ' '] }).expect(200);
-    expect(sent.body.data).toMatchObject({ to: WA_ID, template: 'verificacion_identidad' });
-    const call = calls.filter((item) => item.path === '/graph/123/messages' && item.body?.template?.name === 'verificacion_identidad').pop();
+    expect(sent.body.data).toMatchObject({ to: WA_ID, template: 'verificacion_identidad_v2' });
+    const call = calls.filter((item) => item.path === '/graph/123/messages' && item.body?.template?.name === 'verificacion_identidad_v2').pop();
     expect(call?.body).toMatchObject({ to: WA_ID, type: 'template' });
     expect(call?.body.template.components).toEqual([
       { type: 'body', parameters: [{ type: 'text', text: 'Ana' }, { type: 'text', text: '-' }] },
@@ -780,6 +780,49 @@ describe('ms-message (e2e)', () => {
     await send(message).expect(200);
     const messages = await request(app.getHttpServer()).get(`/api/v1/message/conversations/${conversationId}/messages`).query({ limit: 50 }).expect(200);
     expect(JSON.stringify(messages.body.data)).toContain('para firmar el cambio de plan');
+  });
+
+  it('envía el contrato firmado con la plantilla de documento (contrato_venta)', async () => {
+    const actor = { 'X-User-Id': '7' };
+    const templates = mongo.db(DATABASE).collection('campaign_templates');
+    // La siembra la deja LOCAL con encabezado de documento; a Meta va con un PDF de ejemplo.
+    const seeded = await templates.findOne({ name: 'contrato_venta', language: 'es' });
+    expect(seeded).toMatchObject({ status: 'LOCAL', header_type: 'DOCUMENT' });
+    expect(seeded?.variable_ids).toHaveLength(2);
+    await request(app.getHttpServer()).post(`/api/v1/message/campaigns/templates/${seeded!._id.toHexString()}/submit`).set(actor).expect(200);
+    const createCall = calls.filter((call) => call.path === '/graph/waba/message_templates' && call.method === 'POST').pop();
+    expect(createCall?.body.name).toBe('contrato_venta');
+    expect(createCall?.body.components[0]).toEqual({ type: 'HEADER', format: 'DOCUMENT', example: { header_handle: ['handle-imagen'] } });
+
+    // Se puede crear y editar una plantilla con documento (no se usa en campañas).
+    await request(app.getHttpServer())
+      .post('/api/v1/message/campaigns/templates')
+      .set(actor)
+      .send({ name: 'otro_documento', category: 'UTILITY', header_type: 'DOCUMENT', body_text: 'Tu documento' })
+      .expect(201);
+    expect((await request(app.getHttpServer()).post('/api/v1/message/campaigns/templates').set(actor)
+      .send({ name: 'con_video', category: 'UTILITY', header_type: 'VIDEO', body_text: 'x' })).status).toBe(400);
+
+    await templates.updateOne({ _id: seeded!._id }, { $set: { status: 'APPROVED' } });
+    const pdf = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n').toString('base64');
+    const send = (body: Record<string, unknown>) =>
+      request(app.getHttpServer()).post('/api/v1/message/campaigns/templates/send').set(actor).send(body);
+    const message = { template: 'contrato_venta', phone: '300 111 2233', body: ['Ana', 'la venta #120'] };
+    // Sin el archivo o si no es PDF, no sale.
+    expect((await send(message)).status).toBe(400);
+    expect((await send({ ...message, document: { content_base64: Buffer.from('hola').toString('base64'), filename: 'x.pdf' } })).status).toBe(400);
+
+    const uploadsBefore = calls.filter((call) => call.path === '/graph/123/media').length;
+    await send({ ...message, document: { content_base64: pdf, filename: 'contrato-venta-120.pdf' } }).expect(200);
+    expect(calls.filter((call) => call.path === '/graph/123/media')).toHaveLength(uploadsBefore + 1);
+    const call = calls.filter((item) => item.path === '/graph/123/messages' && item.body?.template?.name === 'contrato_venta').pop();
+    expect(call?.body.template.components[0]).toEqual({
+      type: 'header',
+      parameters: [{ type: 'document', document: { id: `media.${uploadsBefore + 1}`, filename: 'contrato-venta-120.pdf' } }],
+    });
+    expect(call?.body.template.components[1]).toEqual({
+      type: 'body', parameters: [{ type: 'text', text: 'Ana' }, { type: 'text', text: 'la venta #120' }],
+    });
   });
 
   it('crea el producto principal con META_NUMBER_ID y le asigna las conversaciones', async () => {
