@@ -9,7 +9,7 @@ export interface TemplateParameters {
    * Imagen del encabezado. WhatsApp acepta `link` (URL pública HTTPS que Meta descarga y guarda en caché) o `id`
    * (archivo subido antes a /{phone_number_id}/media; dura 30 días). Con imágenes guardadas aquí se usa `id`.
    */
-  header_media?: { link: string } | { id: string } | null;
+  header_media?: { link: string } | { id: string; filename?: string } | null;
 }
 
 /** Reemplaza {{1}}, {{2}}… por los parámetros (para guardar el texto que vio el cliente). */

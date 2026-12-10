@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import type { Filter, ObjectId } from 'mongodb';
 import { BadRequest, Conflict, NotFound } from '../common/exceptions';
 import { toObjectId } from '../common/object-id';
@@ -12,7 +12,11 @@ import { UserClient } from '../integrations/user.client';
 import { CreateTemplateDto, UpdateTemplateDto } from './campaign.dto';
 import { SENDABLE_HEADER_TYPES } from '../database/schemas';
 import { MediaStorage } from './media.storage';
+import { samplePdf } from './sample-document';
 import { countParameters, renderPositional, renderPreview, TemplatePreview, templateSlots } from './template-payload';
+
+/** Estados de Meta en los que la plantilla sigue en revisión (la revisa TemplateStatusWorker). */
+export const IN_REVIEW_STATUSES = ['PENDING', 'IN_APPEAL'];
 
 /** Encabezados que se pueden enviar en campañas (texto o imagen). */
 export function sendableHeader(headerType: string | null | undefined): boolean {
@@ -40,6 +44,8 @@ const URL_EXAMPLE = 'mowAuWODnzHPuRR3AeH-qxxE74ALLPNyeMd2qz0K4BM';
 /** Plantillas de WhatsApp: se crean aquí y se envían a revisión, o se traen de Meta (sincronizar). */
 @Injectable()
 export class TemplatesService {
+  private readonly log = new Logger(TemplatesService.name);
+
   constructor(
     private readonly mongo: MongoService,
     private readonly users: UserClient,
@@ -215,8 +221,9 @@ export class TemplatesService {
     if (!['LOCAL', 'REJECTED'].includes(template.status)) {
       throw new Conflict(`La plantilla ya está en Meta (${template.status})`);
     }
-    if (!sendableHeader(template.header_type)) {
-      throw new BadRequest('Solo se envían a revisión plantillas sin encabezado, con texto o con imagen');
+    // DOCUMENT no sirve en campañas, pero sí en envíos directos (contrato de la venta): va con un PDF de ejemplo.
+    if (!sendableHeader(template.header_type) && template.header_type !== 'DOCUMENT') {
+      throw new BadRequest('Solo se envían a revisión plantillas sin encabezado, con texto, con imagen o con documento');
     }
     if (template.header_type === 'IMAGE' && !template.header_image) {
       throw new BadRequest('Sube la imagen del encabezado antes de enviar la plantilla a Meta');
@@ -234,6 +241,10 @@ export class TemplatesService {
         name: template.header_image.name || template.header_image.file.split('/').pop()!,
       });
       components.push({ type: 'HEADER', format: 'IMAGE', example: { header_handle: [handle] } });
+    }
+    if (template.header_type === 'DOCUMENT') {
+      const handle = await this.meta.uploadTemplateExample({ buffer: samplePdf(), mimetype: 'application/pdf', name: 'contrato.pdf' });
+      components.push({ type: 'HEADER', format: 'DOCUMENT', example: { header_handle: [handle] } });
     }
     if (template.header_type === 'TEXT' && template.header_text) {
       const count = countParameters(template.header_text);
@@ -270,6 +281,56 @@ export class TemplatesService {
       },
     );
     return this.get(id);
+  }
+
+  /**
+   * Revisa en Meta las plantillas que siguen en revisión (PENDING o IN_APPEAL) y guarda su estado nuevo
+   * (APPROVED, REJECTED con su motivo…). Por id de Meta; si no lo tiene, la busca por nombre e idioma.
+   * Lo llama TemplateStatusWorker cada TEMPLATE_STATUS_INTERVAL_MS. Solo toca el estado, no los textos.
+   */
+  async refreshInReview(): Promise<{ checked: number; changed: { name: string; language: string; from: string; to: string }[]; failed: number }> {
+    const pending = await this.mongo.campaignTemplates
+      .find({ status: { $in: IN_REVIEW_STATUSES }, delete_at: null })
+      .toArray();
+    const changed: { name: string; language: string; from: string; to: string }[] = [];
+    let failed = 0;
+    const waba = pending.length ? await this.wabaId() : null;
+    for (const template of pending) {
+      try {
+        let remote: any = null;
+        if (template.meta_template_id) {
+          remote = await this.meta.template(template.meta_template_id);
+        } else {
+          // El filtro `name` de Meta no es exacto (con "verificacion_identidad" también trae "..._v2").
+          remote = (await this.meta.templatesByName(template.name, waba))
+            .find((item) => item.name === template.name && item.language === template.language) ?? null;
+        }
+        if (!remote?.status) {
+          this.log.warn(`Plantilla ${template.name} (${template.language}): Meta no la tiene`);
+          continue;
+        }
+        const status = String(remote.status).toUpperCase();
+        const rejection = remote.rejected_reason && remote.rejected_reason !== 'NONE' ? String(remote.rejected_reason) : null;
+        if (status === template.status && (template.meta_template_id || !remote.id)) continue;
+        await this.mongo.campaignTemplates.updateOne(
+          { _id: template._id },
+          {
+            $set: {
+              status,
+              rejection_reason: rejection,
+              ...(remote.id ? { meta_template_id: String(remote.id) } : {}),
+              ...(remote.category ? { category: String(remote.category).toUpperCase() } : {}),
+              update_at: new Date(),
+            },
+          },
+        );
+        if (status !== template.status) changed.push({ name: template.name, language: template.language, from: template.status, to: status });
+      } catch (error) {
+        failed++;
+        this.log.warn(`No se consultó en Meta la plantilla ${template.name} (${template.language}): ${error?.message ?? error}`);
+      }
+    }
+    return { checked: pending.length, changed, failed };
   }
 
   /** Trae de Meta todas las plantillas de la cuenta y actualiza estado, textos y botones. */

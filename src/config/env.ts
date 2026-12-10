@@ -31,7 +31,7 @@ export interface AppConfig {
   port: number;
   timezone: string;
   seed: boolean;
-  /** Enlace del botón de la plantilla verificacion_identidad que se siembra ({{1}} = token). */
+  /** Enlace del botón de la plantilla verificacion_identidad_v2 que se siembra ({{1}} = token). */
   seed_verification_url: string;
   cors_origins: string[];
   mongo: { url: string; database: string };
@@ -65,6 +65,12 @@ export interface AppConfig {
     media_directory: string;
     /** Horas después del envío en que un mensaje del cliente cuenta como respuesta a la campaña. */
     reply_window_hours: number;
+  };
+  templates: {
+    /** Revisa en Meta las plantillas en revisión (TemplateStatusWorker). */
+    status_worker_enabled: boolean;
+    /** Cada cuánto (ms); por defecto 6 horas. */
+    status_interval_ms: number;
   };
   notifications: { url: string; conversation_groups: string[] };
 }
@@ -118,6 +124,10 @@ export function readConfig(): AppConfig {
       worker_enabled: bool('CAMPAIGN_WORKER_ENABLED', true),
       media_directory: text('CAMPAIGN_MEDIA_DIRECTORY', 'data/campaigns'),
       reply_window_hours: int('CAMPAIGN_REPLY_WINDOW_HOURS', 72),
+    },
+    templates: {
+      status_worker_enabled: bool('TEMPLATE_STATUS_WORKER_ENABLED', true),
+      status_interval_ms: Math.max(int('TEMPLATE_STATUS_INTERVAL_MS', 6 * 60 * 60 * 1000), 60_000),
     },
     notifications: {
       url: url('MS_NOTIFICATIONS_URL', ''),

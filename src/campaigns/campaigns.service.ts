@@ -542,8 +542,18 @@ export class CampaignsService {
     const template = await this.mongo.campaignTemplates.findOne(filter, { sort: { status: 1 } });
     if (!template) throw new NotFound(`La plantilla ${body.template} no existe`);
     if (template.status !== 'APPROVED') throw new BadRequest(`La plantilla ${template.name} no está aprobada por Meta (${template.status})`);
-    if (['IMAGE', 'VIDEO', 'DOCUMENT'].includes(String(template.header_type ?? 'NONE').toUpperCase())) {
-      throw new BadRequest('El envío directo no admite plantillas con imagen en el encabezado');
+    const headerType = String(template.header_type ?? 'NONE').toUpperCase();
+    if (['IMAGE', 'VIDEO'].includes(headerType)) {
+      throw new BadRequest('El envío directo no admite plantillas con imagen o video en el encabezado');
+    }
+    // Plantillas con documento en el encabezado: el archivo llega en el cuerpo (base64) y se sube a Meta.
+    let document: { buffer: Buffer; filename: string } | null = null;
+    if (headerType === 'DOCUMENT') {
+      if (!body.document) throw new BadRequest(`La plantilla ${template.name} lleva un documento en el encabezado: falta document`);
+      const buffer = Buffer.from(body.document.content_base64, 'base64');
+      if (buffer.length === 0) throw new BadRequest('El documento llegó vacío');
+      if (buffer.subarray(0, 5).toString('latin1') !== '%PDF-') throw new BadRequest('El documento debe ser un PDF');
+      document = { buffer, filename: body.document.filename.trim() };
     }
     const to = toWaId(body.phone, this.config.chat.country_code);
     if (!to) throw new BadRequest('El teléfono no es válido');
@@ -570,6 +580,10 @@ export class CampaignsService {
     const from = product?.phone_number_id ?? (this.config.meta.number_id || null);
     let wamid: string;
     try {
+      if (document) {
+        const mediaId = await this.meta.uploadMedia({ buffer: document.buffer, mimetype: 'application/pdf', originalname: document.filename }, from);
+        params.header_media = { id: mediaId, filename: document.filename };
+      }
       wamid = await this.meta.send({ to, ...templatePayload(template, params) }, from);
     } catch (error) {
       this.log.warn(`Plantilla ${template.name} a ${to} rechazada: ${error?.message ?? error}`);

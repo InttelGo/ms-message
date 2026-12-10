@@ -27,7 +27,7 @@ export const CAMPAIGN_VARIABLES: CampaignVariableSeed[] = [
   { name: 'servicio_tipo', origin_field: 'type', default_value: null, description: 'Tipo de servicio' },
   { name: 'servicio_plan_megas', origin_field: 'plan.megas', default_value: null, description: 'Megas del plan' },
   { name: 'servicio_plan_tipo', origin_field: 'plan.type', default_value: null, description: 'Tipo de plan' },
-  // Las manda ms-verification al enviar el enlace (plantilla verificacion_identidad): {{1}} y {{2}} del mensaje y el
+  // Las manda ms-verification al enviar el enlace (plantilla verificacion_identidad_v2): {{1}} y {{2}} del mensaje y el
   // botón URL. No sirven en campañas: el valor por defecto es solo el ejemplo que ve Meta al revisar la plantilla.
   {
     name: 'verificacion_nombre',
@@ -49,5 +49,20 @@ export const CAMPAIGN_VARIABLES: CampaignVariableSeed[] = [
     origin_field: 'token',
     default_value: 'mowAuWODnzHPuRR3AeH-qxxE74ALLPNyeMd2qz0K4BM',
     description: 'Token del enlace de verificación de identidad (lo envía ms-verification)',
+  },
+  // Las manda ms-installation al enviar el contrato firmado (plantilla contrato_venta).
+  {
+    name: 'contrato_nombre',
+    origin_type: 'request',
+    origin_field: 'name',
+    default_value: 'Ana María Pérez',
+    description: 'Nombre del cliente de la venta (lo envía ms-installation con el contrato)',
+  },
+  {
+    name: 'contrato_titulo',
+    origin_type: 'request',
+    origin_field: 'title',
+    default_value: 'la venta #120',
+    description: 'Qué contrato se envía, p. ej. "la venta #120" (lo envía ms-installation)',
   },
 ];

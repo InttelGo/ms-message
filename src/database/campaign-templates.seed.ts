@@ -3,7 +3,7 @@
  *
  * Las variables van por nombre (campaign_variables, ver campaign-variables.seed.ts) y la siembra las cambia por sus
  * ids. No se guarda meta_template_id: cada cuenta de WhatsApp (WABA) tiene sus propios ids. En una cuenta nueva:
- * - verificacion_identidad queda LOCAL: se manda a revisión con "Enviar a Meta" en Campañas → Plantillas.
+ * - verificacion_identidad_v2 y contrato_venta quedan LOCAL: se manda a revisión con "Enviar a Meta" en Campañas → Plantillas.
  * - hello_world es la plantilla de ejemplo que Meta crea en toda cuenta: "Sincronizar" trae su id.
  * "Sincronizar" busca por nombre e idioma y no borra las variables asociadas aquí.
  */
@@ -14,7 +14,7 @@ export interface CampaignTemplateSeed {
   category: string;
   /** Estado inicial si no existe: LOCAL (falta enviarla a Meta) o APPROVED (ya existe en toda cuenta). */
   status: 'LOCAL' | 'APPROVED';
-  header_type: 'NONE' | 'TEXT';
+  header_type: 'NONE' | 'TEXT' | 'DOCUMENT';
   header_text: string | null;
   body_text: string;
   footer_text: string | null;
@@ -27,7 +27,7 @@ export interface CampaignTemplateSeed {
 export const campaignTemplates = (verificationUrl: string): CampaignTemplateSeed[] => [
   {
     // La envía ms-verification con el enlace para verificar la identidad y firmar (formatos y ventas).
-    name: 'verificacion_identidad',
+    name: 'verificacion_identidad_v2',
     language: 'es',
     category: 'UTILITY',
     status: 'LOCAL',
@@ -40,6 +40,21 @@ export const campaignTemplates = (verificationUrl: string): CampaignTemplateSeed
     footer_text: 'Si no solicitaste esto, ignora este mensaje',
     buttons: [{ type: 'URL', text: 'Confirmar identidad', url: verificationUrl, phone_number: null }],
     variables: ['verificacion_nombre', 'verificacion_titulo', 'verificacion_token'],
+  },
+  {
+    // La envía ms-installation con el PDF del contrato de la venta ya firmado (encabezado DOCUMENT).
+    name: 'contrato_venta',
+    language: 'es',
+    category: 'UTILITY',
+    status: 'LOCAL',
+    header_type: 'DOCUMENT',
+    header_text: null,
+    body_text:
+      'Hola {{1}}, gracias por confiar en Inttelgo. Te enviamos el contrato de {{2}} con tu firma verificada.\n' +
+      'Guárdalo para tus registros.',
+    footer_text: 'Inttelgo',
+    buttons: [],
+    variables: ['contrato_nombre', 'contrato_titulo'],
   },
   {
     name: 'hello_world',

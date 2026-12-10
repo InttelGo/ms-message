@@ -191,6 +191,18 @@ export class MetaClient {
     return templates;
   }
 
+  /** Estado de una plantilla por su id en Meta: `{ id, name, language, status, category, rejected_reason }`. */
+  template(templateId: string): Promise<any> {
+    return this.request(`/${encodeURIComponent(templateId)}?fields=id,name,language,status,category,rejected_reason`, { method: 'GET' });
+  }
+
+  /** Plantillas de la cuenta cuyo nombre contiene ese texto (Meta no filtra exacto: compara el nombre al usarlas). */
+  async templatesByName(name: string, wabaId?: string | null): Promise<any[]> {
+    const params = new URLSearchParams({ name, fields: 'id,name,language,status,category,rejected_reason', limit: '100' });
+    const data = await this.request(`/${this.wabaId(wabaId)}/message_templates?${params}`, { method: 'GET' });
+    return data?.data ?? [];
+  }
+
   /** Envía la plantilla a revisión de Meta. Devuelve `{ id, status, category }`. */
   createTemplate(body: Record<string, unknown>, wabaId?: string | null): Promise<any> {
     return this.request(`/${this.wabaId(wabaId)}/message_templates`, { method: 'POST', json: body });

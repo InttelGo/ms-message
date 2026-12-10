@@ -98,6 +98,18 @@ export class UpdateTemplateDto extends PartialType(OmitType(CreateTemplateDto, [
  * Una plantilla aprobada a un solo número con los valores que manda quien llama (p. ej. ms-verification con el
  * enlace de verificación). `template` es el id o el nombre de la plantilla en Meta.
  */
+export class SendTemplateDocumentDto {
+  /** PDF en base64 (el cuerpo JSON admite hasta 5 MB). */
+  @IsString()
+  @IsNotEmpty()
+  content_base64: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(200)
+  filename: string;
+}
+
 export class SendTemplateDto {
   @IsString()
   @IsNotEmpty()
@@ -131,6 +143,12 @@ export class SendTemplateDto {
   @IsOptional()
   @IsString()
   product_id?: string;
+
+  /** Archivo del encabezado en plantillas DOCUMENT (p. ej. el contrato firmado que manda ms-installation). */
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => SendTemplateDocumentDto)
+  document?: SendTemplateDocumentDto;
 }
 
 // ─── Variables ──────────────────────────────────────────────────────────────
