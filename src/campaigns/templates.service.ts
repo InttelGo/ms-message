@@ -311,11 +311,13 @@ export class TemplatesService {
         }
         const status = String(remote.status).toUpperCase();
         const rejection = remote.rejected_reason && remote.rejected_reason !== 'NONE' ? String(remote.rejected_reason) : null;
-        if (status === template.status && (template.meta_template_id || !remote.id)) continue;
+        const rename = await this.metaIdentity(template, remote);
+        if (status === template.status && (template.meta_template_id || !remote.id) && !rename) continue;
         await this.mongo.campaignTemplates.updateOne(
           { _id: template._id },
           {
             $set: {
+              ...rename,
               status,
               rejection_reason: rejection,
               ...(remote.id ? { meta_template_id: String(remote.id) } : {}),
@@ -331,6 +333,24 @@ export class TemplatesService {
       }
     }
     return { checked: pending.length, changed, failed };
+  }
+
+  /**
+   * Meta envía por nombre e idioma, no por id: si la plantilla guardada con ese id de Meta tiene otro nombre o idioma
+   * (p. ej. "verificacion_identidad" con el id de "verificacion_identidad_v2"), los de Meta. Null si ya coinciden o si
+   * otra plantilla ya usa ese nombre e idioma (entonces solo queda el aviso en el log).
+   */
+  private async metaIdentity(template: CampaignTemplateDoc, remote: any): Promise<{ name: string; language: string } | null> {
+    const name = remote?.name ? String(remote.name) : null;
+    const language = remote?.language ? String(remote.language) : template.language;
+    if (!name || (name === template.name && language === template.language)) return null;
+    const taken = await this.mongo.campaignTemplates.findOne({ name, language, _id: { $ne: template._id } });
+    if (taken) {
+      this.log.warn(`Plantilla ${template.name} (${template.language}) tiene el id de Meta de ${name} (${language}), que ya existe aparte: revísalas`);
+      return null;
+    }
+    this.log.log(`Plantilla ${template.name} (${template.language}) se llama ${name} (${language}) en Meta: se corrige el nombre`);
+    return { name, language };
   }
 
   /** Trae de Meta todas las plantillas de la cuenta y actualiza estado, textos y botones. */
@@ -357,6 +377,19 @@ export class TemplatesService {
         buttons: buttons.map((button: any) => ({ type: button.type, text: button.text, url: button.url ?? null, phone_number: button.phone_number ?? null })),
       };
       if (!fields.body_text) continue;
+      // Por id de Meta primero: si quedó guardada con otro nombre, se le pone el de Meta (si nadie más lo usa).
+      const byId = item.id ? await this.mongo.campaignTemplates.findOne({ meta_template_id: String(item.id) }) : null;
+      const rename = byId ? await this.metaIdentity(byId, item) : null;
+      const sameName = byId && byId.name === item.name && byId.language === item.language;
+      if (byId && rename) {
+        await this.mongo.campaignTemplates.updateOne({ _id: byId._id }, { $set: { ...rename, ...fields, delete_at: null, update_at: now, update_by: actorId } });
+        updated++;
+        continue;
+      }
+      if (byId && !sameName) {
+        // Otra plantilla ya tiene el nombre de Meta: esa se actualiza y esta pierde el id (no es la de Meta).
+        await this.mongo.campaignTemplates.updateOne({ _id: byId._id }, { $set: { meta_template_id: null, update_at: now, update_by: actorId } });
+      }
       const result = await this.mongo.campaignTemplates.updateOne(
         { name: item.name, language: item.language },
         {

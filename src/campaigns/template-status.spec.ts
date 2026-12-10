@@ -7,6 +7,8 @@ describe('TemplatesService.refreshInReview', () => {
     const mongo: any = {
       campaignTemplates: {
         find: (filter: any) => ({ toArray: async () => rows.filter((row) => filter.status.$in.includes(row.status)) }),
+        findOne: async (filter: any) =>
+          rows.find((row) => row.name === filter.name && row.language === filter.language && !row._id.equals(filter._id.$ne)) ?? null,
         updateOne: async (filter: any, update: any) => { updates.push({ id: filter._id, set: update.$set }); },
       },
     };
@@ -59,5 +61,22 @@ describe('TemplatesService.refreshInReview', () => {
     const result = await service.refreshInReview();
     expect(result.failed).toBe(1);
     expect(result.changed.map((item) => item.name)).toEqual(['b']);
+  });
+
+  it('si el id de Meta es de una plantilla con otro nombre, le pone el de Meta (envía por nombre)', async () => {
+    const wrong = { _id: new ObjectId(), name: 'verificacion_identidad', language: 'es', status: 'PENDING', meta_template_id: '1461612608971960' };
+    const meta: any = {
+      template: jest.fn(async () => ({ id: '1461612608971960', name: 'verificacion_identidad_v2', language: 'es', status: 'APPROVED' })),
+    };
+    const { service, updates } = build([wrong], meta);
+    await service.refreshInReview();
+    expect(updates[0].set).toMatchObject({ name: 'verificacion_identidad_v2', language: 'es', status: 'APPROVED' });
+
+    // Si ya hay otra con ese nombre, no se renombra (solo el estado).
+    const other = { _id: new ObjectId(), name: 'verificacion_identidad_v2', language: 'es', status: 'APPROVED', meta_template_id: null };
+    const second = build([{ ...wrong, _id: new ObjectId() }, other], meta);
+    await second.service.refreshInReview();
+    expect(second.updates[0].set.name).toBeUndefined();
+    expect(second.updates[0].set.status).toBe('APPROVED');
   });
 });

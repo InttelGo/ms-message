@@ -586,8 +586,9 @@ export class CampaignsService {
       }
       wamid = await this.meta.send({ to, ...templatePayload(template, params) }, from);
     } catch (error) {
-      this.log.warn(`Plantilla ${template.name} a ${to} rechazada: ${error?.message ?? error}`);
-      throw new BadGateway(`WhatsApp no envió la plantilla: ${String(error?.message ?? error).slice(0, 300)}`);
+      this.log.warn(`Plantilla ${template.name} (${template.language}) a ${to} rechazada: ${error?.message ?? error}`);
+      // Con el nombre e idioma que se enviaron: el 132001 de Meta es que no tiene esa plantilla con ese nombre e idioma.
+      throw new BadGateway(`WhatsApp no envió la plantilla ${template.name} (${template.language}): ${String(error?.message ?? error).slice(0, 300)}`);
     }
     this.log.log(`Plantilla ${template.name} enviada a ${to} por el usuario ${actorId}`);
     if (product?._id) {
