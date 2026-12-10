@@ -6,7 +6,7 @@ services:
     environment:
       APP_ENV: ${APP_ENV:-development}
       APP_SEED: ${APP_SEED:-true}
-      SEED_VERIFICATION_URL: ${SEED_VERIFICATION_URL:-http://localhost:8040/v1/verificacion/public/{{1}}}
+      SEED_VERIFICATION_URL: ${SEED_VERIFICATION_URL:-}
       TIMEZONE: ${TIMEZONE:-America/Bogota}
       PORT: 8041
       MONGO_URL: mongodb://mongo:27017
