@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import { APP_CONFIG, AppConfig } from '../config/env';
 import type { Filter, ObjectId } from 'mongodb';
 import { BadRequest, Conflict, NotFound } from '../common/exceptions';
 import { toObjectId } from '../common/object-id';
@@ -52,10 +53,16 @@ export class TemplatesService {
     private readonly meta: MetaClient,
     private readonly products: ProductsService,
     private readonly storage: MediaStorage,
+    @Optional() @Inject(APP_CONFIG) private readonly config?: AppConfig,
   ) {}
 
-  /** Las plantillas son de la WABA: META_WABA_ID o, si no está, la del producto principal. */
+  /**
+   * WABA de las plantillas (crear, sincronizar, revisar estado): META_TEMPLATES_WABA_ID; si no está, la del producto
+   * principal y, sin ella, META_WABA_ID (MetaClient). Los envíos no la usan: Meta resuelve la plantilla por el número.
+   */
   private async wabaId(): Promise<string | null> {
+    const configured = this.config?.meta.templates_waba_id?.trim();
+    if (configured) return configured;
     return (await this.products.defaultProduct())?.waba_id ?? null;
   }
 

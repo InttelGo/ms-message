@@ -42,6 +42,12 @@ export interface AppConfig {
     number_id: string;
     support_number_id: string;
     waba_id: string;
+    /**
+     * WABA donde se crean, sincronizan y revisan las plantillas (vacío = la del producto principal o META_WABA_ID).
+     * Al enviar, Meta busca la plantilla en la cuenta donde tiene registrado el número, que puede no ser la de
+     * META_WABA_ID (los números de Inttelgo aparecen en dos cuentas).
+     */
+    templates_waba_id: string;
     verify_token: string;
     app_secret: string;
     /** App de Meta: con ella se sube la imagen de ejemplo de las plantillas con encabezado de imagen. */
@@ -104,6 +110,7 @@ export function readConfig(): AppConfig {
       number_id: text('META_NUMBER_ID'),
       support_number_id: text('META_SUPPORT_NUMBER_ID'),
       waba_id: text('META_WABA_ID'),
+      templates_waba_id: text('META_TEMPLATES_WABA_ID'),
       verify_token: text('META_VERIFY_TOKEN'),
       app_secret: text('META_APP_SECRET'),
       app_id: text('META_APP_ID'),

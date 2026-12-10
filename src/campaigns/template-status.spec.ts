@@ -2,7 +2,7 @@ import { ObjectId } from 'mongodb';
 import { TemplatesService } from './templates.service';
 
 describe('TemplatesService.refreshInReview', () => {
-  const build = (rows: any[], meta: any) => {
+  const build = (rows: any[], meta: any, config?: any) => {
     const updates: any[] = [];
     const mongo: any = {
       campaignTemplates: {
@@ -13,7 +13,7 @@ describe('TemplatesService.refreshInReview', () => {
       },
     };
     const products: any = { defaultProduct: async () => ({ waba_id: 'waba-1' }) };
-    const service = new TemplatesService(mongo, {} as any, meta, products, {} as any);
+    const service = new TemplatesService(mongo, {} as any, meta, products, {} as any, config);
     return { service, updates };
   };
 
@@ -78,5 +78,13 @@ describe('TemplatesService.refreshInReview', () => {
     await second.service.refreshInReview();
     expect(second.updates[0].set.name).toBeUndefined();
     expect(second.updates[0].set.status).toBe('APPROVED');
+  });
+
+  it('con META_TEMPLATES_WABA_ID busca las plantillas en esa cuenta y no en la del producto', async () => {
+    const row = { _id: new ObjectId(), name: 'contrato_venta', language: 'es', status: 'PENDING', meta_template_id: null };
+    const meta: any = { templatesByName: jest.fn(async () => [{ id: '9', name: 'contrato_venta', language: 'es', status: 'APPROVED' }]) };
+    const { service } = build([row], meta, { meta: { templates_waba_id: '1484774093829779' } });
+    await service.refreshInReview();
+    expect(meta.templatesByName).toHaveBeenCalledWith('contrato_venta', '1484774093829779');
   });
 });

@@ -434,7 +434,7 @@ Conversaciones: `GET /conversations` y `GET /conversations/status` aceptan `prod
 | `GET` | `/{id}/preview` | cómo se verá: `{ header: { type, text? , image_url?, source? }, body, footer, buttons }` con los valores por defecto de las variables |
 | `POST` | `/{id}/header-image` | guarda la imagen del encabezado (multipart `file`, JPG/PNG ≤ 5 MB; solo `header_type: IMAGE`) |
 | `GET` / `DELETE` | `/{id}/header-image` | ver (binario) / quitar la imagen guardada |
-| `POST` | `/sync` | trae de Meta todas las plantillas de `META_WABA_ID` → `{ created, updated, total }` |
+| `POST` | `/sync` | trae de Meta todas las plantillas de `META_TEMPLATES_WABA_ID` (vacío: la WABA del producto principal o `META_WABA_ID`) → `{ created, updated, total }` |
 | `GET` | `/{id}` | plantilla con sus `variables` |
 | `POST` | `/` | crear local (`status: "LOCAL"`) |
 | `POST` | `/{id}/submit` | enviar a revisión de Meta (`PENDING`). Con encabezado de imagen exige la imagen guardada y `META_APP_ID`. Los botones URL con `{{1}}` llevan su `example` (Meta lo exige) |
