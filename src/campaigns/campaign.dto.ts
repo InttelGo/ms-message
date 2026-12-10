@@ -18,7 +18,7 @@ import {
   IsUrl,
   ValidateIf,
 } from 'class-validator';
-import { RECIPIENT_STATUSES, SENDABLE_HEADER_TYPES, TEMPLATE_CATEGORIES, VARIABLE_COMPONENTS, VARIABLE_ORIGINS } from '../database/schemas';
+import { EDITABLE_HEADER_TYPES, RECIPIENT_STATUSES, TEMPLATE_CATEGORIES, VARIABLE_COMPONENTS, VARIABLE_ORIGINS } from '../database/schemas';
 
 // ─── Plantillas ─────────────────────────────────────────────────────────────
 
@@ -56,10 +56,13 @@ export class CreateTemplateDto {
   @IsIn([...TEMPLATE_CATEGORIES])
   category: (typeof TEMPLATE_CATEGORIES)[number];
 
-  /** Solo sin encabezado, texto o imagen (la imagen se sube con POST /templates/:id/header-image). */
+  /**
+   * Sin encabezado, texto, imagen (se sube con POST /templates/:id/header-image) o documento. El documento no sirve
+   * en campañas: lo adjunta quien envía la plantilla (p. ej. ms-installation con el contrato de la venta).
+   */
   @IsOptional()
-  @IsIn([...SENDABLE_HEADER_TYPES], { message: 'header_type debe ser NONE, TEXT o IMAGE: las campañas solo envían texto o imagen en el encabezado' })
-  header_type?: (typeof SENDABLE_HEADER_TYPES)[number];
+  @IsIn([...EDITABLE_HEADER_TYPES], { message: 'header_type debe ser NONE, TEXT, IMAGE o DOCUMENT' })
+  header_type?: (typeof EDITABLE_HEADER_TYPES)[number];
 
   @IsOptional()
   @IsString()

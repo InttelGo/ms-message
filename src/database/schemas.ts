@@ -350,6 +350,11 @@ export const campaignSchema: CollectionSchema = {
 export const TEMPLATE_HEADER_TYPES = ['NONE', 'TEXT', 'IMAGE', 'VIDEO', 'DOCUMENT', 'LOCATION'] as const;
 /** Encabezados que se crean y se envían desde aquí: sin encabezado, texto o imagen. */
 export const SENDABLE_HEADER_TYPES = ['NONE', 'TEXT', 'IMAGE'] as const;
+/**
+ * Encabezados con los que se puede crear una plantilla: los de campañas más DOCUMENT, que solo se envía directo
+ * (POST /templates/send con el archivo), p. ej. el contrato firmado de una venta.
+ */
+export const EDITABLE_HEADER_TYPES = ['NONE', 'TEXT', 'IMAGE', 'DOCUMENT'] as const;
 export const TEMPLATE_CATEGORIES = ['MARKETING', 'UTILITY', 'AUTHENTICATION'] as const;
 
 export const campaignTemplateSchema: CollectionSchema = {

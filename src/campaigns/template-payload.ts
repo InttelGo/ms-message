@@ -90,7 +90,11 @@ export function renderTemplateText(template: CampaignTemplateDoc, params: Templa
 }
 
 export interface TemplatePreview {
-  header: { type: 'NONE' } | { type: 'TEXT'; text: string } | { type: 'IMAGE'; image_url: string | null; source: 'link' | 'campaign' | 'template' | null };
+  header:
+    | { type: 'NONE' }
+    | { type: 'TEXT'; text: string }
+    | { type: 'IMAGE'; image_url: string | null; source: 'link' | 'campaign' | 'template' | null }
+    | { type: 'DOCUMENT'; filename: string | null };
   body: string;
   footer: string | null;
   buttons: { type: string; text: string; url: string | null; phone_number: string | null }[];
@@ -111,7 +115,9 @@ export function renderPreview(
       ? { type: 'TEXT', text: renderPositional(template.header_text, params.header) }
       : headerType === 'IMAGE'
         ? { type: 'IMAGE', image_url: image.url, source: image.source }
-        : { type: 'NONE' };
+        : headerType === 'DOCUMENT'
+          ? { type: 'DOCUMENT', filename: params.header_media && 'filename' in params.header_media ? params.header_media.filename ?? null : null }
+          : { type: 'NONE' };
   return {
     header,
     body: renderPositional(template.body_text, params.body),
