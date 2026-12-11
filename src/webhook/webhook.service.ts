@@ -11,6 +11,8 @@ export interface WebhookResult {
   messages: number;
   statuses: number;
   failed: number;
+  /** Mensajes que no se pueden guardar nunca (sin número o sin id): reintentarlos no sirve. */
+  skipped: number;
 }
 
 @Injectable()
@@ -41,7 +43,7 @@ export class WebhookService {
   }
 
   async process(event: any): Promise<WebhookResult> {
-    const result: WebhookResult = { messages: 0, statuses: 0, failed: 0 };
+    const result: WebhookResult = { messages: 0, statuses: 0, failed: 0, skipped: 0 };
     for (const entry of event?.entry ?? []) {
       for (const change of entry?.changes ?? []) {
         const value = change?.value;
@@ -67,7 +69,14 @@ export class WebhookService {
           const contact = contacts.find((item) => item?.wa_id === message?.from) ?? contacts[0];
           const waId = String(contact?.wa_id ?? message?.from ?? '').replace(/\D/g, '');
           if (!waId || !message?.id) {
-            result.failed++;
+            // No es un fallo pasajero: si se respondiera 500, Meta reintentaría el mismo evento durante días.
+            // Se registra su forma (sin contenido ni datos del cliente) para poder darle soporte.
+            result.skipped++;
+            this.log.warn(
+              `Webhook: mensaje sin ${waId ? 'id' : 'número'} descartado ` +
+                `(tipo=${message?.type ?? '?'}, campos=${Object.keys(message ?? {}).join(',')}, ` +
+                `contacto=${Object.keys(contact ?? {}).join(',') || 'ninguno'})`,
+            );
             continue;
           }
           try {
