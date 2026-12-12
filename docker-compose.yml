@@ -12,6 +12,7 @@ services:
       MONGO_URL: mongodb://mongo:27017
       MONGO_DATABASE: ${MONGO_DATABASE:-ms-message}
       MS_SERVICE_URL: ${MS_SERVICE_URL:-http://host.docker.internal:8007}
+      MS_CLIENT_URL: ${MS_CLIENT_URL:-http://host.docker.internal:8002}
       MS_USER_URL: ${MS_USER_URL:-http://host.docker.internal:8005}
       MS_TICKET_URL: ${MS_TICKET_URL:-http://host.docker.internal:8031}
       MS_WORK_URL: ${MS_WORK_URL:-http://host.docker.internal:8032}

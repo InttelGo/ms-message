@@ -78,6 +78,15 @@ export class ServiceClient {
     throw new BadRequest(`La audiencia supera ${PAGE * MAX_PAGES} servicios; usa filtros más específicos`);
   }
 
+  /** Todos los servicios cuya columna (`id` o `client_id`) está en la lista, por tandas. Lanza si ms-service no responde. */
+  async collectIn(column: 'id' | 'client_id', ids: number[]): Promise<ServiceSummary[]> {
+    const services: ServiceSummary[] = [];
+    for (let from = 0; from < ids.length; from += PAGE) {
+      services.push(...(await this.collect([{ column, operator: 'in', value: ids.slice(from, from + PAGE) }])));
+    }
+    return services;
+  }
+
   /** Primeros `limit` servicios que cumplen los filtros (muestras, p. ej. la vista previa de una campaña). */
   async sample(filters: unknown[], limit: number): Promise<ServiceSummary[]> {
     const data = await this.search(filters, 0, Math.max(1, Math.min(limit, PAGE)), 'asc');

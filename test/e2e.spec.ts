@@ -5,6 +5,7 @@
 import { createServer, IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { MongoClient, ObjectId } from 'mongodb';
+import ExcelJS from 'exceljs';
 import request from 'supertest';
 import { io as connect, Socket } from 'socket.io-client';
 import type { NestExpressApplication } from '@nestjs/platform-express';
@@ -61,10 +62,20 @@ function stub(req: IncomingMessage, res: ServerResponse, raw: string): void {
     const found =
       filter?.column === 'number' && values.includes('3001112233')
         ? [SERVICE]
+        : filter?.column === 'client_id'
+          ? [SERVICE, SERVICE_NO_WHATSAPP].filter((service) => values.map(Number).includes(service.client_id))
         : filter?.column === 'id'
           ? [SERVICE, SERVICE_NO_WHATSAPP].filter((service) => values.map(Number).includes(service.id))
           : [];
     return json(200, { success: true, data: { services: found, total: found.length, hasMore: false } });
+  }
+  if (url.pathname === '/api/v1/client/search') {
+    const ids = (body?.filters?.[0]?.value ?? []).map(Number);
+    const clients = [
+      { id: 15, identification: '1001', name1: 'Ana', name2: null, lastname1: 'Pérez', lastname2: null },
+      { id: 17, identification: '1003', name1: 'Eva', name2: null, lastname1: 'Sin Servicio', lastname2: null },
+    ].filter((client) => ids.includes(client.id));
+    return json(200, { success: true, data: { clients, total: clients.length } });
   }
   if (url.pathname === '/api/v1/user/search') {
     return json(200, { success: true, data: { users: [{ id: 7, username: 'asesor', firstName: 'Laura', firstLastName: 'Gómez', color: '#1565C0' }] } });
@@ -165,6 +176,7 @@ describe('ms-message (e2e)', () => {
       MONGO_URL,
       MONGO_DATABASE: DATABASE,
       MS_SERVICE_URL: stubUrl,
+      MS_CLIENT_URL: stubUrl,
       MS_USER_URL: stubUrl,
       MS_TICKET_URL: stubUrl,
       MS_WORK_URL: stubUrl,
@@ -511,6 +523,34 @@ describe('ms-message (e2e)', () => {
       .set(actor)
       .send({ name: 'Centro', service_ids: [50, 51] })
       .expect(201);
+    const sheet = async (name: string, rows: unknown[][]) => {
+      const workbook = new ExcelJS.Workbook();
+      workbook.addWorksheet(name).addRows(rows);
+      return Buffer.from(await workbook.xlsx.writeBuffer());
+    };
+    const check = async (type: string, name: string, rows: unknown[][]) =>
+      request(app.getHttpServer()).post(`/api/v1/message/campaigns/categories/import?type=${type}`).set(actor).attach('file', await sheet(name, rows), 'ids.xlsx');
+
+    // Excel de las respuestas de un formulario: registrado, repetido, sin servicios, no registrado y sin sesión.
+    const imported = await check('client', 'Respuestas', [['ID CLIENTE', 'NOMBRE PARTICIPANTE'], [15, 'Ana'], ['15', 'Ana'], [17, 'Eva'], [999, 'Otro'], [null, 'Invitado']]);
+    expect(imported.status).toBe(200);
+    expect(imported.body.data).toMatchObject({
+      total_rows: 5,
+      repeated: 1,
+      items: [{ id: 15, name: 'Ana Pérez', phones: 1 }, { id: 17, phones: 0 }],
+      missing: [{ row: 5, id: 999, name: 'Otro', reason: 'No registrado' }, { row: 6, id: null, name: 'Invitado', reason: 'Sin id' }],
+    });
+    const importedServices = await check('service', 'Servicios', [['ID', 'ID CLIENTE', 'CLIENTE'], [51, 16, 'Luis Gil'], [777, 1, 'Nadie']]);
+    expect(importedServices.body.data).toMatchObject({ items: [{ id: 51, name: 'Luis Gil', phones: 1 }], missing: [{ id: 777 }] });
+    // El ID de otra tabla no se toma como cliente.
+    expect((await check('client', 'Tareas', [['ID'], [15]])).status).toBe(400);
+    expect((await check('client', 'Hoja1', [['ID'], [15]])).body.data.items).toHaveLength(1);
+
+    const byClient = await request(app.getHttpServer()).post('/api/v1/message/campaigns/categories').set(actor).send({ name: 'Por clientes', client_ids: [15, 16, 15] }).expect(201);
+    expect(byClient.body.data.client_ids).toEqual([15, 16]);
+    const clientAudience = await request(app.getHttpServer()).get(`/api/v1/message/campaigns/categories/${byClient.body.data.id}/audience`).expect(200);
+    expect(clientAudience.body.data.total).toBe(2);
+
     const audience = await request(app.getHttpServer()).get(`/api/v1/message/campaigns/categories/${category.body.data.id}/audience`).expect(200);
     expect(audience.body.data.total).toBe(2);
 

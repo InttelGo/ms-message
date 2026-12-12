@@ -10,6 +10,7 @@ Lo que no es de este dominio se consulta por HTTP:
 
 | Dato | Servicio | Variable |
 | --- | --- | --- |
+| Clientes registrados, al revisar el Excel de un grupo | `ms-client` | `MS_CLIENT_URL` |
 | Servicio del cliente por teléfono (`number`), datos del servicio y su cliente, audiencias de campañas | `ms-service` | `MS_SERVICE_URL` |
 | Usuario (asesor que escribe, `create_by`, `update_by`, quién está escribiendo) | `ms-user` | `MS_USER_URL` |
 | Tickets del servicio: consultar y crear desde el chat | `ms-ticket` | `MS_TICKET_URL` |
@@ -98,7 +99,7 @@ npm test
 | `campaigns` | `name`, `description`, `status`, `program_at`, `header_media_url`, `daily_shipping_rate`, `template_id`, `product_id` (número que envía; vacío: el principal), `category_ids`, `total_recipients`, `total_sent`, `total_received`, `total_read`, `total_failed`, `init_at`, `end_at`, auditoría |
 | `campaign_templates` | `meta_template_id`, `name`, `language`, `category`, `status`, `rejection_reason`, `header_type`, `header_text`, `body_text`, `footer_text`, `buttons`, `variable_ids`, auditoría |
 | `campaign_variables` | `component`, `name`, `position`, `origin_type`, `origin_field`, `default_value`, `description`, auditoría |
-| `campaign_categories` | `name`, `description`, `service_ids`, `phones`, `filters` (filtros de ms-service), auditoría |
+| `campaign_categories` | `name`, `description`, `service_ids`, `client_ids` (teléfonos de todos los servicios del cliente), `phones`, `filters` (filtros de ms-service), auditoría |
 | `campaign_recipients` | `campaign_id`, `phone`, `service_id`, `name`, `data`, `parameters`, `status`, `message_id`, `error`, `sent_at`, `delivered_at`, `read_at`, `failed_at` |
 
 Auditoría: `create_at`, `create_by`, `update_at`, `update_by`, `delete_at` (baja lógica). Los validadores `$jsonSchema` y los índices se aplican al arrancar (`src/database/schemas.ts`).
@@ -462,7 +463,7 @@ No se siembra `meta_template_id`, porque cada cuenta (WABA) tiene sus propios id
 
 #### Categorías (audiencias) — `/api/v1/message/campaigns/categories`
 
-`GET /`, `GET /select`, `POST /search`, `GET /{id}`, `GET /{id}/audience?limit=50` (destinatarios que saldrían hoy y el total), `POST /`, `PUT /{id}`, `DELETE /{id}`. Body: `name` (único), `description`, `service_ids` (se usan los teléfonos de esos servicios), `filters` (filtros de `POST /api/v1/service/search` de ms-service, p. ej. `[{ "column": "status_id", "value": 1 }]`). Al menos uno de los dos. `phones` ya no se acepta (`400`).
+`GET /`, `GET /select`, `POST /search`, `GET /{id}`, `GET /{id}/audience?limit=50` (destinatarios que saldrían hoy y el total), `POST /`, `PUT /{id}`, `DELETE /{id}`. Body: `name` (único), `description`, `service_ids` (se usan los teléfonos de esos servicios), `client_ids` (los de todos los servicios de esos clientes), `filters` (filtros de `POST /api/v1/service/search` de ms-service, p. ej. `[{ "column": "status_id", "value": 1 }]`). Al menos uno de los tres. `POST /import?type=client|service` (multipart, campo `file`, .xlsx) revisa un Excel con ids sin guardar nada: `items` registrados (con cuántos teléfonos) y `missing` con fila y motivo. `phones` ya no se acepta (`400`).
 
 #### Campañas — `/api/v1/message/campaigns`
 

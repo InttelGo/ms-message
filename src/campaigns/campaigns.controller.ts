@@ -13,12 +13,14 @@ import {
   CreateTemplateDto,
   SendTemplateDto,
   CreateVariableDto,
+  ImportCategoryQuery,
   UpdateCampaignDto,
   UpdateCategoryDto,
   UpdateTemplateDto,
   UpdateVariableDto,
 } from './campaign.dto';
 import { CampaignsService } from './campaigns.service';
+import { MAX_IMPORT_FILE } from './audience-import';
 import { CategoriesService } from './categories.service';
 import { TemplatesService } from './templates.service';
 import { VariablesService } from './variables.service';
@@ -186,6 +188,14 @@ export class CategoriesController {
   @Get(':id/audience')
   audience(@Param('id') id: string, @Query('limit') limit?: string) {
     return this.categories.preview(id, Number(limit) || 50);
+  }
+
+  /** Revisa un Excel (campo `file`) con ids de clientes o servicios: registrados, no registrados y sin teléfono. No guarda. */
+  @Post('import')
+  @HttpCode(200)
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_IMPORT_FILE + 1 } }))
+  checkImport(@Query() query: ImportCategoryQuery, @UploadedFile() file: Express.Multer.File | undefined) {
+    return this.categories.checkImport(file, query.type);
   }
 
   @Post()

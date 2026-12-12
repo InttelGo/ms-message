@@ -249,6 +249,8 @@ export interface CampaignCategoryDoc extends Audit {
   name: string;
   description: string | null;
   service_ids: number[];
+  /** Clientes de ms-client: se usan los teléfonos de todos sus servicios. Falta en las categorías viejas. */
+  client_ids?: number[];
   phones: string[];
   filters: unknown[];
 }

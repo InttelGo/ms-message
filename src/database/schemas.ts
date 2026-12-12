@@ -419,6 +419,7 @@ export const campaignCategorySchema: CollectionSchema = {
         name: { bsonType: 'string', minLength: 1 },
         description: { bsonType: ['string', 'null'] },
         service_ids: { bsonType: ['array', 'null'], items: { bsonType: ['int', 'long'] } },
+        client_ids: { bsonType: ['array', 'null'], items: { bsonType: ['int', 'long'] }, description: 'Clientes: los teléfonos de todos sus servicios' },
         phones: { bsonType: ['array', 'null'], items: { bsonType: 'string' } },
         filters: { bsonType: ['array', 'null'], description: 'Filtros de búsqueda de ms-service' },
         ...AUDIT,

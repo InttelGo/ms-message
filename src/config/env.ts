@@ -35,7 +35,7 @@ export interface AppConfig {
   seed_verification_url: string;
   cors_origins: string[];
   mongo: { url: string; database: string };
-  services: { service_url: string; user_url: string; ticket_url: string; work_url: string; timeout_ms: number };
+  services: { service_url: string; client_url: string; user_url: string; ticket_url: string; work_url: string; timeout_ms: number };
   meta: {
     graph_url: string;
     token: string;
@@ -99,6 +99,7 @@ export function readConfig(): AppConfig {
     },
     services: {
       service_url: url('MS_SERVICE_URL', 'http://localhost:8007'),
+      client_url: url('MS_CLIENT_URL', 'http://localhost:8002'),
       user_url: url('MS_USER_URL', 'http://localhost:8005'),
       ticket_url: url('MS_TICKET_URL', 'http://localhost:8031'),
       work_url: url('MS_WORK_URL', 'http://localhost:8032'),

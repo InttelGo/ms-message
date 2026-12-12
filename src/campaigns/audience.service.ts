@@ -31,7 +31,7 @@ export function snapshot(service: ServiceSummary): Record<string, unknown> {
 
 /**
  * Resuelve las categorías de una campaña en destinatarios únicos por teléfono. Los envíos masivos solo van a los
- * teléfonos de los servicios (por id o por filtros de ms-service): los teléfonos sueltos de categorías viejas se ignoran.
+ * teléfonos de los servicios (por id, por cliente o por filtros de ms-service): los teléfonos sueltos de categorías viejas se ignoran.
  */
 @Injectable()
 export class AudienceService {
@@ -44,8 +44,11 @@ export class AudienceService {
     const members = new Map<string, AudienceMember>();
     for (const category of categories) {
       if (category.service_ids?.length) {
-        const found = await this.services.collect([{ column: 'id', operator: 'in', value: category.service_ids }]);
+        const found = await this.services.collectIn('id', category.service_ids);
         found.forEach((service) => this.add(members, service));
+      }
+      if (category.client_ids?.length) {
+        (await this.services.collectIn('client_id', category.client_ids)).forEach((service) => this.add(members, service));
       }
       if (category.filters?.length) {
         (await this.services.collect(category.filters)).forEach((service) => this.add(members, service));
@@ -60,6 +63,10 @@ export class AudienceService {
     for (const category of categories) {
       if (category.service_ids?.length) {
         const found = await this.services.sample([{ column: 'id', operator: 'in', value: category.service_ids.slice(0, 50) }], 50);
+        found.forEach((service) => this.add(members, service));
+      }
+      if (members.size === 0 && category.client_ids?.length) {
+        const found = await this.services.sample([{ column: 'client_id', operator: 'in', value: category.client_ids.slice(0, 50) }], 50);
         found.forEach((service) => this.add(members, service));
       }
       if (members.size === 0 && category.filters?.length) {

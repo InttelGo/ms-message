@@ -220,6 +220,14 @@ export class CreateCategoryDto {
   @IsInt({ each: true })
   service_ids?: number[];
 
+  /** Clientes de ms-client: se usan los teléfonos de todos sus servicios. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20000)
+  @Type(() => Number)
+  @IsInt({ each: true })
+  client_ids?: number[];
+
   /** Ya no se admiten teléfonos sueltos: los envíos masivos solo van a los teléfonos de los servicios. */
   @IsOptional()
   @IsArray()
@@ -230,6 +238,12 @@ export class CreateCategoryDto {
   @IsOptional()
   @IsArray()
   filters?: unknown[];
+}
+
+export class ImportCategoryQuery {
+  /** Qué ids trae el Excel: clientes (ID CLIENTE) o servicios (ID SERVICIO). */
+  @IsIn(['client', 'service'], { message: 'type debe ser client o service' })
+  type: 'client' | 'service';
 }
 
 export class UpdateCategoryDto extends PartialType(CreateCategoryDto) {}
