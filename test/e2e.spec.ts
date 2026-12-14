@@ -822,6 +822,56 @@ describe('ms-message (e2e)', () => {
     expect(JSON.stringify(messages.body.data)).toContain('para firmar el cambio de plan');
   });
 
+  it('crea la conversación al enviar una plantilla a quien nunca ha escrito', async () => {
+    const phone = '573209998877';
+    const conversations = mongo.db(DATABASE).collection('conversation');
+    expect(await conversations.countDocuments({ phone })).toBe(0);
+    const send = () =>
+      request(app.getHttpServer()).post('/api/v1/message/campaigns/templates/send').set({ 'X-User-Id': '7' })
+        .send({ template: 'verificacion_identidad_v2', phone: '320 999 8877', body: ['Eva', 'la venta'], buttons: { '0': 'tok' } });
+    const first = (await send().expect(200)).body.data.message_id;
+    const [chat] = await conversations.find({ phone }).toArray();
+    expect(chat).toMatchObject({ name: phone, service_id: null, unread_count: 0, last_message: { type: 'template', message_id: first } });
+    expect(chat.area_id).toBeTruthy();
+    const list = await request(app.getHttpServer()).get('/api/v1/message/conversations').query({ search: phone }).expect(200);
+    expect(list.body.data.items).toHaveLength(1);
+
+    // El estado de entrega llega a ese chat, y otra plantilla o la respuesta del cliente quedan en el mismo.
+    await webhook({ statuses: [{ id: first, status: 'delivered' }] }).expect(200);
+    await send().expect(200);
+    await webhook({
+      metadata: { phone_number_id: '123' },
+      contacts: [{ wa_id: phone, profile: { name: 'Eva' } }],
+      messages: [{ from: phone, id: 'wamid.in.eva', timestamp: String(Math.floor(Date.now() / 1000) + 1), type: 'text', text: { body: 'gracias' } }],
+    }).expect(200);
+    const after = await conversations.find({ phone }).toArray();
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ name: 'Eva', unread_count: 1 });
+    expect(after[0].messages[0]).toMatchObject({ message_id: first, status: 'delivered' });
+    expect(after[0].messages.filter((m: any) => m.type === 'template')).toHaveLength(2);
+    expect(after[0].messages.some((m: any) => m.message_id === 'wamid.in.eva')).toBe(true);
+  });
+
+  it('una campaña crea la conversación con el servicio y el nombre del cliente', async () => {
+    const { ConversationsService } = await import('../src/conversations/conversations.service');
+    const { ProductsService } = await import('../src/products/products.service');
+    const conversations = mongo.db(DATABASE).collection('conversation');
+    const original = await conversations.findOne({ _id: new ObjectId(conversationId) });
+    // Como si el cliente con servicio nunca hubiera escrito; al final se deja como estaba.
+    await conversations.deleteOne({ _id: original!._id });
+    const product = (await app.get(ProductsService).defaultProduct())!;
+    const message = (id: string) => ({ message_id: id, content: 'Promo', type: 'template' as const, timestamp: Date.now(), sender: { id: 'campaign', name: 'Campaña', is_client: false } });
+    // Dos envíos a la vez no crean dos conversaciones ni pierden mensajes.
+    await Promise.all(['wamid.c1', 'wamid.c2'].map((id) => app.get(ConversationsService).recordTemplate(WA_ID, product, message(id), 'Ana')));
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const rows = await conversations.find({ phone: WA_ID, product_id: product._id }).toArray();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ name: 'Ana Pérez', service_id: 50, service_ids: [50] });
+    expect(rows[0].messages).toHaveLength(2);
+    await conversations.deleteOne({ _id: rows[0]._id });
+    await conversations.insertOne(original!);
+  });
+
   it('envía el contrato firmado con la plantilla de documento (contrato_venta)', async () => {
     const actor = { 'X-User-Id': '7' };
     const templates = mongo.db(DATABASE).collection('campaign_templates');

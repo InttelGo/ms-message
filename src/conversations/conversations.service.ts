@@ -434,40 +434,25 @@ export class ConversationsService {
     let existing = (await this.mongo.conversations.findOne({ phone, product_id: productId }, { projection: SUMMARY_PROJECTION })) as ConversationSummary | null;
     let created = false;
     if (!existing) {
-      const areaId = incoming.product.area_id ?? (await this.areas.defaultArea())._id;
       const lookup = await this.findServices(phone);
-      const now = new Date();
-      const result = await this.mongo.conversations.findOneAndUpdate(
-        { phone, product_id: productId },
-        {
-          $setOnInsert: {
-            phone,
-            product_id: productId,
-            name: lookup.name ?? incoming.profile_name ?? phone,
-            service_id: lookup.service_id,
-            service_ids: lookup.service_ids,
-            area_id: areaId,
-            pinned: false,
-            bot_state: null,
-            unread_count: 0,
-            last_message: null,
-            last_message_at: null,
-            messages: [],
-            create_at: now,
-            update_at: null,
-          },
-        },
-        { upsert: true, returnDocument: 'after', includeResultMetadata: true, projection: SUMMARY_PROJECTION },
-      );
-      existing = result.value as ConversationSummary | null;
-      created = Boolean(result.lastErrorObject?.upserted);
+      ({ conversation: existing, created } = await this.openConversation(incoming.product, phone, {
+        ...lookup,
+        name: lookup.name ?? incoming.profile_name,
+      }));
     }
     if (!existing) return null;
+    // El chat pudo crearlo una plantilla nuestra: para el equipo es nuevo cuando el cliente escribe por primera vez.
+    const firstFromClient = created || !(await this.hasClientMessages(existing._id));
     const stored = await this.append(existing._id, incoming.message);
     if (!stored) return null;
+    if (incoming.profile_name && existing.name === phone) {
+      await this.mongo.conversations.updateOne({ _id: existing._id, name: phone }, { $set: { name: incoming.profile_name } });
+    }
     const conversation = await this.summary(existing._id);
     if (created) {
       this.realtime.broadcast(SERVER_EVENTS.CONVERSATION_CREATED, { conversation, message: incoming.message, area_id: conversation.area_id });
+    }
+    if (firstFromClient) {
       this.notifications.notify({
         groups: this.config.notifications.conversation_groups,
         event: 'conversation.created',
@@ -494,6 +479,39 @@ export class ConversationsService {
     const conversation = await this.summary(conversationId);
     this.realtime.broadcast(SERVER_EVENTS.MESSAGE_CREATED, { conversation, message, area_id: conversation.area_id, origin });
     return conversation;
+  }
+
+  /**
+   * Plantilla que salió a un teléfono (envío directo o campaña). Si el cliente nunca ha escrito a ese producto, aquí se
+   * crea su conversación. El mensaje se guarda de una vez (Meta puede avisar "entregado" enseguida) y el servicio se busca después.
+   */
+  async recordTemplate(phone: string, product: ProductDoc, message: MessageDoc, name: string | null = null): Promise<ConversationSummary | null> {
+    const number = digits(phone);
+    const existing = await this.findByPhone(number, product._id);
+    if (existing) return this.recordOutbound(existing._id, message, 'campaign');
+    const { conversation: opened, created } = await this.openConversation(product, number, { service_id: null, service_ids: [], name });
+    if (!opened) return null;
+    if (!created) return this.recordOutbound(opened._id, message, 'campaign');
+    if (!(await this.append(opened._id, message))) return null;
+    const conversation = await this.summary(opened._id);
+    this.realtime.broadcast(SERVER_EVENTS.CONVERSATION_CREATED, { conversation, message, area_id: conversation.area_id });
+    this.realtime.broadcast(SERVER_EVENTS.MESSAGE_CREATED, { conversation, message, area_id: conversation.area_id, origin: 'campaign' });
+    // Aparte: quien envió la plantilla no espera a ms-service.
+    void this.attachService(opened._id, number).catch((error) => this.log.warn(`Servicio del chat ${number}: ${error.message}`));
+    return conversation;
+  }
+
+  /** Completa una conversación recién creada con el servicio y el nombre del cliente de ese teléfono. */
+  private async attachService(id: ObjectId, phone: string): Promise<void> {
+    const lookup = await this.findServices(phone);
+    if (!lookup.service_id) return;
+    const result = await this.mongo.conversations.updateOne(
+      { _id: id, service_id: null },
+      { $set: { service_id: lookup.service_id, service_ids: lookup.service_ids, ...(lookup.name ? { name: lookup.name } : {}) } },
+    );
+    if (result.modifiedCount === 0) return;
+    const conversation = await this.summary(id);
+    this.realtime.broadcast(SERVER_EVENTS.CONVERSATION_UPDATED, { conversation, area_id: conversation.area_id });
   }
 
   async exists(messageId: string): Promise<boolean> {
@@ -538,6 +556,42 @@ export class ConversationsService {
   }
 
   // ─── Internos ─────────────────────────────────────────────────────────────
+
+  /** Crea la conversación de ese teléfono con ese producto, en el área del producto; si ya existe la devuelve igual. */
+  private async openConversation(
+    product: ProductDoc,
+    phone: string,
+    data: { service_id: number | null; service_ids: number[]; name: string | null },
+  ): Promise<{ conversation: ConversationSummary | null; created: boolean }> {
+    const areaId = product.area_id ?? (await this.areas.defaultArea())._id;
+    const result = await this.mongo.conversations.findOneAndUpdate(
+      { phone, product_id: product._id },
+      {
+        $setOnInsert: {
+          phone,
+          product_id: product._id,
+          name: data.name ?? phone,
+          service_id: data.service_id,
+          service_ids: data.service_ids,
+          area_id: areaId,
+          pinned: false,
+          bot_state: null,
+          unread_count: 0,
+          last_message: null,
+          last_message_at: null,
+          messages: [],
+          create_at: new Date(),
+          update_at: null,
+        },
+      },
+      { upsert: true, returnDocument: 'after', includeResultMetadata: true, projection: SUMMARY_PROJECTION },
+    );
+    return { conversation: result.value as ConversationSummary | null, created: Boolean(result.lastErrorObject?.upserted) };
+  }
+
+  private async hasClientMessages(id: ObjectId): Promise<boolean> {
+    return (await this.mongo.conversations.countDocuments({ _id: id, 'messages.sender.is_client': true }, { limit: 1 })) > 0;
+  }
 
   /** Agrega el mensaje si no existe (los webhooks se repiten) y recalcula no leídos y último mensaje. */
   private async append(conversationId: ObjectId, message: MessageDoc): Promise<boolean> {

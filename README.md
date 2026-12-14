@@ -19,7 +19,7 @@ Lo que no es de este dominio se consulta por HTTP:
 
 ## Qué entra
 
-- **Conversaciones**: llegan por el webhook; la primera vez que escribe un teléfono se crea la conversación en el área por defecto y se busca en ms-service el servicio que tiene ese teléfono (`service_id`, y todos en `service_ids`). Al consultarla por id se traen los datos del servicio (código de cuenta, dirección, plan, cliente…).
+- **Conversaciones**: llegan por el webhook; la primera vez que escribe un teléfono (o se le envía una plantilla) se crea la conversación en el área por defecto y se busca en ms-service el servicio que tiene ese teléfono (`service_id`, y todos en `service_ids`). Al consultarla por id se traen los datos del servicio (código de cuenta, dirección, plan, cliente…).
 - **Mensajes**: paginados desde el más reciente, búsqueda, envío (texto, imagen, documento, video, audio, sticker, ubicación, plantilla), subida y descarga de multimedia, marcar leído (uno o todos). La consulta de mensajes trae `typing_users`: los asesores que están escribiendo en ese momento.
 - **Redirección**: pasa la conversación a otra área; el mensaje guarda solo el área destino y el contenido.
 - **Procesos del cliente**: tickets (ms-ticket) y tareas (ms-work) del servicio de la conversación.
@@ -55,7 +55,7 @@ Lo que no es de este dominio se consulta por HTTP:
 
 **Encabezados.** Solo plantillas sin encabezado, con texto o con imagen (`NONE`, `TEXT`, `IMAGE`). La imagen (JPG o PNG ≤ 5 MB) se guarda en `CAMPAIGN_MEDIA_DIRECTORY`: la de la plantilla sirve de ejemplo al enviarla a revisión (subida reanudable con `META_APP_ID`) y de imagen por defecto; cada campaña puede tener la suya. Al enviar, WhatsApp acepta la imagen como `link` (URL pública **HTTPS** que Meta descarga) o como `id` de un archivo subido a `/{phone_number_id}/media`: como nuestras imágenes no están en una URL pública, ms-message la sube a Meta una vez por número y reutiliza el `media_id` (vence a los 30 días; se renueva a los 25). Si la campaña trae `header_media_url` (link https público) se envía ese link.
 
-**Campañas.** `draft` → `start` arma los destinatarios (únicos por teléfono) y la deja `scheduled` (si `program_at` es futuro) o `running`. Cada `CAMPAIGN_TICK_MS` el worker envía hasta `CAMPAIGN_BATCH_SIZE` por campaña respetando `daily_shipping_rate` (día de Bogotá). Sin pendientes queda `completed`. `pause`, `resume` y `cancel` (los pendientes pasan a `skipped`). Si el cliente ya tiene chat, la plantilla enviada queda en su conversación.
+**Campañas.** `draft` → `start` arma los destinatarios (únicos por teléfono) y la deja `scheduled` (si `program_at` es futuro) o `running`. Cada `CAMPAIGN_TICK_MS` el worker envía hasta `CAMPAIGN_BATCH_SIZE` por campaña respetando `daily_shipping_rate` (día de Bogotá). Sin pendientes queda `completed`. `pause`, `resume` y `cancel` (los pendientes pasan a `skipped`). La plantilla enviada queda en la conversación del cliente; si nunca ha escrito a ese producto, se crea.
 
 **Variables de plantilla.** Cada variable llena un `{{n}}` (`position`) del `header`, `body` o el parámetro de un botón URL (`position` = índice del botón). El valor sale de `origin_type`: `static` (`default_value`), `service` (campo del servicio: `code`, `address`, `account_number`, `neighborhood`, `plan.megas`…), `client` (`full_name`, `identification`) o `recipient` (`name`, `phone`). Sin valor se usa `default_value` y si no hay, `-`.
 
@@ -439,7 +439,7 @@ Conversaciones: `GET /conversations` y `GET /conversations/status` aceptan `prod
 | `GET` | `/{id}` | plantilla con sus `variables` |
 | `POST` | `/` | crear local (`status: "LOCAL"`) |
 | `POST` | `/{id}/submit` | enviar a revisión de Meta (`PENDING`). Con encabezado de imagen exige la imagen guardada y `META_APP_ID`. Los botones URL con `{{1}}` llevan su `example` (Meta lo exige) |
-| `POST` | `/send` | envía una plantilla `APPROVED` a **un solo número** con los valores que llegan (sin grupos ni variables). Body: `template` (id o nombre), `language?`, `phone`, `header?: string[]`, `body?: string[]`, `buttons?: { "<índice del botón>": "valor" }`, `product_id?`. `X-User-Id` obligatorio. Faltan valores, sin aprobar o teléfono inválido: `400`; Meta lo rechaza: `502`. Un valor vacío va como `-`. Si el cliente ya tiene chat, queda ahí. Responde `{ message_id, to, template }`. Lo usa ms-verification para mandar el enlace de verificación |
+| `POST` | `/send` | envía una plantilla `APPROVED` a **un solo número** con los valores que llegan (sin grupos ni variables). Body: `template` (id o nombre), `language?`, `phone`, `header?: string[]`, `body?: string[]`, `buttons?: { "<índice del botón>": "valor" }`, `product_id?`. `X-User-Id` obligatorio. Faltan valores, sin aprobar o teléfono inválido: `400`; Meta lo rechaza: `502`. Un valor vacío va como `-`. Queda en el chat del cliente; si nunca ha escrito, se crea la conversación. Responde `{ message_id, to, template }`. Lo usa ms-verification para mandar el enlace de verificación |
 | `PUT` | `/{id}` | aprobada o pendiente: solo `variable_ids` |
 | `DELETE` | `/{id}` | `409` si una campaña en curso la usa |
 

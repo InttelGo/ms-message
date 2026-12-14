@@ -6,7 +6,7 @@ import { maybeObjectId, toObjectId } from '../common/object-id';
 import { Page, PageQuery, paginate } from '../common/pagination';
 import { AUDIT_COLUMNS, buildFilter, dayRange, SearchFilter } from '../common/search';
 import { ConversationsService } from '../conversations/conversations.service';
-import type { CampaignDoc, CampaignRecipientDoc, CampaignTemplateDoc, CampaignVariableDoc, StoredFile, UploadedMedia } from '../database/documents';
+import type { CampaignDoc, CampaignRecipientDoc, CampaignTemplateDoc, CampaignVariableDoc, ProductDoc, StoredFile, UploadedMedia } from '../database/documents';
 import type { CampaignStatus } from '../database/schemas';
 import { MongoService } from '../database/mongo.service';
 import { MetaClient } from '../integrations/meta.client';
@@ -478,7 +478,7 @@ export class CampaignsService {
     for (const recipient of pending) {
       const current = await this.mongo.campaigns.findOne({ _id: campaign._id }, { projection: { status: 1 } });
       if (current?.status !== 'running') break;
-      if (await this.sendOne(campaign, template, variables, recipient, headerMedia, product?._id ?? null, from)) sent++;
+      if (await this.sendOne(campaign, template, variables, recipient, headerMedia, product ?? null, from)) sent++;
     }
     await this.notify(campaign._id).catch(() => undefined);
     return sent;
@@ -490,7 +490,7 @@ export class CampaignsService {
     variables: CampaignVariableDoc[],
     recipient: CampaignRecipientDoc,
     headerMedia: TemplateParameters['header_media'],
-    productId: ObjectId | null,
+    product: ProductDoc | null,
     from: string | null,
   ): Promise<boolean> {
     const params = resolveParameters(variables, recipient, headerMedia, template);
@@ -526,13 +526,14 @@ export class CampaignsService {
     );
     await this.mongo.campaigns.updateOne({ _id: campaign._id }, { $inc: { total_sent: 1 } });
     await this.replayBufferedStatuses(wamid);
-    if (productId) await this.copyToConversation(campaign, template, params, recipient.phone, wamid, productId);
+    if (product) await this.copyToConversation(campaign, template, params, recipient, wamid, product);
     return true;
   }
 
   /**
    * Envía una plantilla aprobada a un solo número con los valores que llegan (no pasa por grupos ni variables).
-   * Los huecos vacíos van como "-" porque Meta rechaza parámetros vacíos. Si el cliente ya tiene chat, queda ahí.
+   * Los huecos vacíos van como "-" porque Meta rechaza parámetros vacíos. Queda en el chat del cliente; si nunca ha
+   * escrito, se crea.
    */
   async sendDirect(body: SendTemplateDto, actorId: number): Promise<{ message_id: string; to: string; template: string }> {
     const id = maybeObjectId(body.template);
@@ -593,25 +594,18 @@ export class CampaignsService {
     this.log.log(`Plantilla ${template.name} enviada a ${to} por el usuario ${actorId}`);
     if (product?._id) {
       try {
-        const conversation = await this.conversations.findByPhone(to, product._id);
-        if (conversation) {
-          await this.conversations.recordOutbound(
-            conversation._id,
-            {
-              message_id: wamid,
-              content: renderTemplateText(template, params),
-              type: 'template',
-              is_read: false,
-              status: 'sent',
-              timestamp: Date.now(),
-              sender: { id: String(actorId), name: `Plantilla: ${template.name}`, is_client: false },
-              template: { id: template._id.toHexString(), name: template.name, language: template.language, preview: renderPreview(template, params) },
-            },
-            'campaign',
-          );
-        }
+        await this.conversations.recordTemplate(to, product, {
+          message_id: wamid,
+          content: renderTemplateText(template, params),
+          type: 'template',
+          is_read: false,
+          status: 'sent',
+          timestamp: Date.now(),
+          sender: { id: String(actorId), name: `Plantilla: ${template.name}`, is_client: false },
+          template: { id: template._id.toHexString(), name: template.name, language: template.language, preview: renderPreview(template, params) },
+        });
       } catch (error) {
-        this.log.debug(`No se copió la plantilla al chat ${to}: ${error.message}`);
+        this.log.warn(`No se guardó la plantilla en el chat ${to}: ${error.message}`);
       }
     }
     return { message_id: wamid, to, template: template.name };
@@ -641,20 +635,19 @@ export class CampaignsService {
     return { id: mediaId };
   }
 
-  /** Si el cliente ya tiene chat, la plantilla queda en la conversación para que el asesor la vea. */
+  /** La plantilla queda en la conversación del cliente (se crea si nunca ha escrito) para que el asesor la vea. */
   private async copyToConversation(
     campaign: CampaignDoc,
     template: CampaignTemplateDoc,
     params: TemplateParameters,
-    phone: string,
+    recipient: CampaignRecipientDoc,
     wamid: string,
-    productId: ObjectId,
+    product: ProductDoc,
   ): Promise<void> {
     try {
-      const conversation = await this.conversations.findByPhone(phone, productId);
-      if (!conversation) return;
-      await this.conversations.recordOutbound(
-        conversation._id,
+      await this.conversations.recordTemplate(
+        recipient.phone,
+        product,
         {
           message_id: wamid,
           content: renderTemplateText(template, params),
@@ -671,10 +664,10 @@ export class CampaignsService {
             preview: renderPreview(template, params, this.previewImage(campaign, template)),
           },
         },
-        'campaign',
+        recipient.name,
       );
     } catch (error) {
-      this.log.debug(`No se copió la campaña al chat ${phone}: ${error.message}`);
+      this.log.warn(`No se guardó la campaña en el chat ${recipient.phone}: ${error.message}`);
     }
   }
 
