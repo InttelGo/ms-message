@@ -164,8 +164,8 @@ export class SeedService implements OnApplicationBootstrap {
           $setOnInsert: {
             key: flow.key,
             name: flow.name,
-            description: null,
-            active: true,
+            description: flow.description ?? null,
+            active: flow.active ?? true,
             entry_message_key: flow.entry_message_key,
             regex_key: flow.regex_key,
             graph: prepareGraphForSave(flow.graph).graph,

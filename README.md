@@ -47,7 +47,7 @@ Lo que no es de este dominio se consulta por HTTP:
 
 **Estados de entrega.** Los `statuses` del webhook actualizan `status` del mensaje (`sent`, `delivered`, `read`, `failed`) y, si el mensaje es de una campaña, el destinatario y los totales (cada destinatario cuenta una sola vez por estado).
 
-**Bot.** Corre aparte del webhook (el webhook responde de inmediato). Fuera de horario manda `ausencia` una vez. En horario arranca el primer flujo activo cuyo `regex_key` coincide (los distintos a `flujo_principal` van primero) y sigue los botones (`action_id`) o la condición del nodo (`identification_valid`, `valid_number`, `plan_number_1_10`; salidas `si` / `no`). Un automessage sin salidas termina el flujo y el cliente queda `waiting_agent`. Variables: link de pago `{{nombre}}`, `{{cedula}}`, `{{telefono}}`, `{{titulo_links}}`, `{{links}}` (también los nombres viejos `{{name}}`, `{{identification}}`, `{{phone}}`, `{{links_title}}`); cobertura `{{plan}}` y `{{direccion}}`; `solicitud_asesor` `{{problema}}`. Una nota de voz llega al bot como el texto `Audio recibido` y la atiende el flujo `audio_no_soportado` (regex `^audio recibido$`). Un flujo de una sola respuesta (un mensaje terminal sin salidas) responde sin cambiar el paso en que iba el cliente y no se repite si fue lo último que mandó el bot.
+**Bot.** Corre aparte del webhook (el webhook responde de inmediato). Fuera de horario manda `ausencia` una vez. Los mensajes de un cliente se atienden en orden, de a uno. En horario arranca el primer flujo activo de ese producto cuyo `regex_key` coincide (primero los propios del producto, luego los de todos y al final `flujo_principal`); si un mensaje está en varias ramas, cada cliente sigue en la suya (`current_node_id`) y sigue los botones (`action_id`) o la condición del nodo (`identification_valid`, `valid_number`, `plan_number_1_10`; salidas `si` / `no`). Un automessage sin salidas termina el flujo y el cliente queda `waiting_agent`. Variables: link de pago `{{nombre}}`, `{{cedula}}`, `{{telefono}}`, `{{titulo_links}}`, `{{links}}` (también los nombres viejos `{{name}}`, `{{identification}}`, `{{phone}}`, `{{links_title}}`); cobertura `{{plan}}` y `{{direccion}}`; `solicitud_asesor` `{{problema}}`. Una nota de voz llega al bot como el texto `Audio recibido` y la atiende el flujo `audio_no_soportado` (regex `^audio recibido$`). Un flujo de una sola respuesta (un mensaje terminal sin salidas) responde sin cambiar el paso en que iba el cliente y no se repite si fue lo último que mandó el bot.
 
 **Métricas de campañas.** Cada destinatario queda en un solo estado, el más avanzado: `pending` (sin enviar) → `sent` (Meta lo aceptó pero WhatsApp no confirma la entrega) → `delivered` (le llegó, no lo ha visto) → `read` (lo vio y no respondió) → `replied` (respondió). `failed` es "no le llegó", con `error_code` de Meta y `error_reason` legible (131026 sin WhatsApp, 131049 límite de marketing de Meta, 131050 dejó de recibir marketing…). Los eventos repetidos o desordenados no bajan el estado ni cuentan dos veces; si Meta avisa antes de que se guarde el wamid del envío, el evento espera en `campaign_status_buffer` (1 h) y se aplica al guardarlo. **Respuesta**: un mensaje del cliente que cita la plantilla (o reacciona a ella) o que llega desde el mismo número de la empresa dentro de `CAMPAIGN_REPLY_WINDOW_HOURS` (72) tras el envío; responder implica recibido y leído (los clientes con las confirmaciones de lectura apagadas nunca mandan `read`, así que "solo lo vio" puede quedarse corto para ellos).
 
@@ -75,7 +75,7 @@ docker compose up --build
 
 Puerto `8041`. Salud: `GET /health`. Necesita MongoDB 6 o superior.
 
-Con `APP_SEED=true` se crean, si no existen, las 21 áreas de la base actual con sus ids fijos (`665f…0001` general a `665f…0021` no-cobertura), los mensajes automáticos que usa el bot, los flujos `flujo_principal`, `compania_torneo` y `audio_no_soportado` (`src/database/flows.seed.ts`) y las respuestas rápidas de los asesores (`src/database/quick-responses.seed.ts`).
+Con `APP_SEED=true` se crean, si no existen, las 21 áreas de la base actual con sus ids fijos (`665f…0001` general a `665f…0021` no-cobertura), los mensajes automáticos que usa el bot, los flujos `flujo_principal`, `compania_torneo` y `audio_no_soportado`, los procesos `proceso_traslado`, `proceso_traslado_externo`, `proceso_venta` y `proceso_soporte` (**desactivados**: se revisan, se les elige producto y se activan desde la App) (`src/database/flows.seed.ts`) y las respuestas rápidas de los asesores (`src/database/quick-responses.seed.ts`).
 
 Pruebas (la de punta a punta usa un MongoDB real en `MONGO_TEST_URL`, por defecto `mongodb://localhost:27099`):
 
@@ -93,8 +93,8 @@ npm test
 | `products` | `key` (único), `name`, `description`, `position` (orden del tab), `phone_number_id` (único, id del número en Meta), `waba_id`, `display_phone_number`, `verified_name`, `quality_rating`, `meta_status`, `name_status`, `code_verification_status`, `registered`, `registered_at`, `webhook_subscribed`, `subscribed_at`, `synced_at`, `last_error`, `bot_enabled`, `flow_key`, `area_id`, `is_default`, `active`, auditoría |
 | `conversation` | `phone` + `product_id` (únicos juntos: una conversación por cliente y producto), `service_id`, `service_ids`, `name`, `area_id`, `pinned`, `bot_state`, `unread_count`, `last_message`, `last_message_at`, `messages[]`, `create_at`, `update_at` |
 | `conversation.messages[]` | `message_id`, `content`, `type` (`text`, `image`, `document`, `video`, `audio`, `sticker`, `location`, `redirection`, `template`), `is_read`, `status`, `timestamp` (epoch ms), `sender { id, name, is_client }`, `redirection { area }`, `document_url` (id del archivo en Meta), `file_name`, `mime_type`, `location`, `bot_key`, `action_id`, `actions`, `campaign_id`, `reply_to`, `error` |
-| `conversation_flows` | `key` (único), `name`, `description`, `active`, `entry_message_key`, `regex_key`, `graph { nodes, edges, viewport }`, auditoría |
-| `flow_user_states` | `_id` = `wa_id:product_id`, `user_id` (wa_id), `product_id`, `flow_key`, `current_message_key`, `variables`, `status` (`active`, `waiting_agent`, `closed`), `conversation_id`, `last_interaction_at` |
+| `conversation_flows` | `key` (único), `name`, `description`, `active`, `entry_message_key`, `regex_key`, `product_id` (null: todos los números), `graph { nodes, edges, viewport }`, auditoría |
+| `flow_user_states` | `_id` = `wa_id:product_id`, `user_id` (wa_id), `product_id`, `flow_key`, `current_message_key`, `current_node_id` (cuadro exacto del grafo), `variables`, `status` (`active`, `waiting_agent`, `closed`), `conversation_id`, `last_interaction_at` |
 | `map_node_statuses` | `description`, `color`, auditoría |
 | `campaigns` | `name`, `description`, `status`, `program_at`, `header_media_url`, `daily_shipping_rate`, `template_id`, `product_id` (número que envía; vacío: el principal), `category_ids`, `total_recipients`, `total_sent`, `total_received`, `total_read`, `total_failed`, `init_at`, `end_at`, auditoría |
 | `campaign_templates` | `meta_template_id`, `name`, `language`, `category`, `status`, `rejection_reason`, `header_type`, `header_text`, `body_text`, `footer_text`, `buttons`, `variable_ids`, auditoría |
@@ -105,6 +105,19 @@ npm test
 Auditoría: `create_at`, `create_by`, `update_at`, `update_by`, `delete_at` (baja lógica). Los validadores `$jsonSchema` y los índices se aplican al arrancar (`src/database/schemas.ts`).
 
 **Grafo del flujo.** Es el JSON de React Flow (`@xyflow/react`): las claves estructurales son las de la librería (`id`, `type`, `position`, `source`, `target`, `sourceHandle`, `targetHandle`…) y lo que va en `data` en snake_case: `message_key`, `ends_flow`, `expects_user_input`, `input_key`, `content_preview` (automessage); `action_id`, `title`, `label` (button); `condition_type` (condition). Al guardar se aceptan las claves antiguas en camelCase (`messageKey`, `actionId`, `conditionType`…) y se convierten.
+
+**Condiciones** (`data.condition_type`; salidas `si` / `no`, que pueden llevar a un mensaje o a otra condición):
+
+| Tipo | Cumple si el cliente escribe | Variables que deja |
+| --- | --- | --- |
+| `cedula_valida` (`es_numero`) | una cédula de 6 a 12 dígitos (solo formato) | `identification` |
+| `cedula_base_datos` | la cédula de un cliente registrado en ms-client | `cedula`, `nombre` (solo el primero), `identification` |
+| `cedula_combopay` | una cédula con facturas en el archivo de ComboPay | las mismas |
+| `valid_number` | solo números | — |
+| `numero_rango` | un entero entre `data.min` y `data.max`, incluidos (obligatorios) | `numero`, `minimo`, `maximo` |
+| `plan_number_1_10` | un plan del 1 al 10 | `plan`, `plan_number` |
+
+Si ms-client no responde o no hay archivo de ComboPay no se toma la salida `no`: se le avisa al cliente y sigue en el mismo paso. Lo que escribe queda además en la variable `input_key` del mensaje.
 
 ## API
 
@@ -390,7 +403,7 @@ Ruta base: `/api/v1/message/flows`.
 | `PUT` | `/{id}/active` | `{ "active": true }` |
 | `DELETE` | `/{id}` | baja lógica |
 
-Body: `key` (**obligatorio** al crear, único), `name`, `description`, `active` (por defecto `true`), `entry_message_key` (**obligatorio**, debe ser un nodo automessage), `regex_key` (**obligatorio**, expresión regular válida), `graph` (`{ nodes, edges, viewport }`; también `nodes`/`edges`/`viewport` sueltos), `sync_actions` (por defecto `true`: copia los botones a `auto_messages.actions`). Validación: cada automessage necesita `message_key` existente, cada botón `action_id` y título, cada condición `condition_type` y sus salidas `sourceHandle` (`si` / `no`). Las relaciones huérfanas o repetidas se quitan y salen en `removed_edges`. Respuesta: `{ flow, synced_message_keys, graph_warnings, removed_edges }`; si no es válido, `400` con `details.errors`.
+Body: `key` (**obligatorio** al crear, único), `name`, `description`, `active` (por defecto `true`), `entry_message_key` (**obligatorio**, debe ser un nodo automessage), `regex_key` (**obligatorio**, expresión regular válida), `product_id` (producto donde corre; `null`: todos; al editar, sin el campo se conserva), `graph` (`{ nodes, edges, viewport }`; también `nodes`/`edges`/`viewport` sueltos), `sync_actions` (por defecto `true`: copia los botones a `auto_messages.actions`). Validación: cada automessage necesita `message_key` existente, cada botón `action_id` y título, cada condición `condition_type` y sus salidas `sourceHandle` (`si` / `no`). Las relaciones huérfanas o repetidas se quitan y salen en `removed_edges`. Respuesta: `{ flow, synced_message_keys, graph_warnings, removed_edges }`; si no es válido, `400` con `details.errors`.
 
 ### Estado del cliente en el flujo — `FlowUserStatesController`
 

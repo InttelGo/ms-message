@@ -11,6 +11,8 @@ export interface SaveFlowState {
   product_id?: ObjectId | string | null;
   flow_key: string | null;
   current_message_key: string;
+  /** Cuadro del grafo en que va; sin él se busca por el mensaje. */
+  current_node_id?: string | null;
   variables?: Record<string, unknown>;
   status?: FlowUserStatus;
   conversation_id?: ObjectId | string | null;
@@ -56,6 +58,7 @@ export class FlowUserStatesService {
           product_id: productId,
           flow_key: input.flow_key?.trim() || null,
           current_message_key: input.current_message_key.trim(),
+          current_node_id: input.current_node_id ?? null,
           variables: input.variables && typeof input.variables === 'object' ? input.variables : {},
           status: input.status ?? 'active',
           conversation_id: conversationId,

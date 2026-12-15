@@ -68,6 +68,9 @@ export const conditionType = (node: Partial<FlowNode> | undefined): string | nul
     ? first(node?.data?.condition_type, node?.data?.conditionType, node?.data?.condition, node?.data?.rule)
     : null;
 
+/** Límite de `numero_rango`; null si no es un número. */
+const limit = (value: unknown): number | null => (str(value) !== '' && Number.isFinite(Number(value)) ? Number(value) : null);
+
 const edgeSource = (edge: any): string | null => first(edge?.source, edge?.sourceNodeId);
 const edgeTarget = (edge: any): string | null => first(edge?.target, edge?.targetNodeId);
 export const edgeActionId = (edge: any): string | null => first(edge?.data?.action_id, edge?.data?.actionId, edge?.actionId);
@@ -99,6 +102,8 @@ function normalizeNodeData(node: any): Record<string, unknown> {
   if (type === NODE_TYPES.CONDITION) {
     return {
       condition_type: conditionType(node),
+      ...(limit(data.min) !== null ? { min: limit(data.min) } : {}),
+      ...(limit(data.max) !== null ? { max: limit(data.max) } : {}),
       label: data.label ?? node?.label ?? null,
       ...(inputKey ? { input_key: inputKey } : {}),
       ...(expects !== undefined ? { expects_user_input: expects } : {}),
@@ -235,18 +240,69 @@ function indexOf(graph: FlowGraph): GraphIndex {
 }
 
 /** Primer automessage alcanzable desde un nodo (un botón o una rama de condición llevan a un mensaje). */
-export function automessageKeyFrom(graph: FlowGraph, startId: string | null, visited = new Set<string>()): string | null {
+export function automessageNodeFrom(graph: FlowGraph, startId: string | null, visited = new Set<string>()): FlowNode | null {
   if (!startId || visited.has(startId)) return null;
   visited.add(startId);
   const { byId, bySource } = indexOf(graph);
   const node = byId.get(startId);
   if (!node) return null;
-  if (nodeType(node) === NODE_TYPES.AUTOMESSAGE) return nodeMessageKey(node);
+  if (nodeType(node) === NODE_TYPES.AUTOMESSAGE) return nodeMessageKey(node) ? node : null;
   for (const edge of bySource.get(startId) ?? []) {
-    const key = automessageKeyFrom(graph, edge.target, visited);
-    if (key) return key;
+    const found = automessageNodeFrom(graph, edge.target, visited);
+    if (found) return found;
   }
   return null;
+}
+
+export function automessageKeyFrom(graph: FlowGraph, startId: string | null): string | null {
+  return nodeMessageKey(automessageNodeFrom(graph, startId) ?? undefined);
+}
+
+/** Todos los cuadros que envían ese mensaje: el mismo mensaje puede estar en varias ramas (la cédula en pago y en soporte). */
+export function automessageNodes(graph: FlowGraph, messageKey: string | null): FlowNode[] {
+  if (!messageKey) return [];
+  return indexOf(graph).graph.nodes.filter((node) => nodeType(node) === NODE_TYPES.AUTOMESSAGE && nodeMessageKey(node) === messageKey);
+}
+
+/**
+ * Cuadro en que queda el cliente al llegar a `node`. Una copia sin salidas (la solicitud de cédula repetida para volver
+ * después del error) equivale al cuadro con condición o botones del que viene: el más cercano en el grafo, para no
+ * pasar de la rama de soporte a la de pago.
+ */
+export function stepNode(graph: FlowGraph, node: FlowNode): FlowNode {
+  if (edgesFrom(graph, node.id).length > 0) return node;
+  const copies = automessageNodes(graph, nodeMessageKey(node)).filter(
+    (item) => item.id !== node.id && (conditionAfter(graph, item.id) || buttonsOf(graph, item.id).length > 0),
+  );
+  let best: FlowNode | null = null;
+  let shortest = Infinity;
+  for (const copy of copies) {
+    const steps = distance(graph, copy.id, node.id);
+    if (steps < shortest) {
+      best = copy;
+      shortest = steps;
+    }
+  }
+  return best ?? copies[0] ?? node;
+}
+
+/** Pasos entre dos cuadros siguiendo las flechas; Infinity si no se llega. */
+function distance(graph: FlowGraph, from: string, to: string): number {
+  const seen = new Set([from]);
+  let level = [from];
+  for (let steps = 0; level.length > 0; steps++) {
+    if (level.includes(to)) return steps;
+    const next: string[] = [];
+    for (const id of level) {
+      for (const edge of edgesFrom(graph, id)) {
+        if (seen.has(edge.target)) continue;
+        seen.add(edge.target);
+        next.push(edge.target);
+      }
+    }
+    level = next;
+  }
+  return Infinity;
 }
 
 export interface FlowButton {
@@ -270,13 +326,32 @@ export function buttonsOf(graph: FlowGraph, automessageNodeId: string): FlowButt
     .filter((button) => button.action_id && button.title);
 }
 
-export function conditionAfter(graph: FlowGraph, automessageNodeId: string): { node_id: string; condition_type: string | null } | null {
+export interface ConditionRule {
+  node_id: string;
+  condition_type: string | null;
+  min: number | null;
+  max: number | null;
+  input_key: string | null;
+}
+
+/** La condición de ese cuadro, o null si el cuadro no es una condición. */
+export function conditionRule(graph: FlowGraph, nodeId: string): ConditionRule | null {
+  const node = indexOf(graph).byId.get(nodeId);
+  if (!node || nodeType(node) !== NODE_TYPES.CONDITION) return null;
+  return {
+    node_id: node.id,
+    condition_type: conditionType(node),
+    min: limit(node.data?.min),
+    max: limit(node.data?.max),
+    input_key: first(node.data?.input_key),
+  };
+}
+
+export function conditionAfter(graph: FlowGraph, automessageNodeId: string): ConditionRule | null {
   const { byId, bySource } = indexOf(graph);
   for (const edge of bySource.get(automessageNodeId) ?? []) {
-    const target = byId.get(edge.target);
-    if (target && nodeType(target) === NODE_TYPES.CONDITION) {
-      return { node_id: target.id, condition_type: conditionType(target) };
-    }
+    const rule = byId.has(edge.target) ? conditionRule(graph, edge.target) : null;
+    if (rule) return rule;
   }
   return null;
 }
@@ -292,23 +367,21 @@ export function findAutomessageNode(graph: FlowGraph, messageKey: string | null)
 
 /**
  * Si el automessage tiene una sola salida automática a otro automessage (sin botones, sin condición y
- * sin action_id) devuelve ese message_key. Sirve para cadenas tipo error → volver al listado.
+ * sin action_id) devuelve ese cuadro. Sirve para cadenas tipo error → volver al listado.
  * No aplica si el nodo espera respuesta del cliente (`expects_user_input`).
  */
-export function autoContinueKey(graph: FlowGraph, automessageNodeId: string): string | null {
+export function autoContinueNode(graph: FlowGraph, automessageNodeId: string): FlowNode | null {
   const { byId, bySource } = indexOf(graph);
   const source = byId.get(automessageNodeId);
   if (!source || nodeType(source) !== NODE_TYPES.AUTOMESSAGE) return null;
   if (source.data?.expects_user_input === true) return null;
   if (buttonsOf(graph, automessageNodeId).length > 0) return null;
   if (conditionAfter(graph, automessageNodeId)) return null;
-  const targets: string[] = [];
+  const targets: FlowNode[] = [];
   for (const edge of bySource.get(automessageNodeId) ?? []) {
     if (edgeActionId(edge)) continue;
     const target = byId.get(edge.target);
-    if (target && nodeType(target) !== NODE_TYPES.AUTOMESSAGE) continue;
-    const key = (target ? nodeMessageKey(target) : null) ?? edgeTargetMessageKey(edge);
-    if (key) targets.push(key);
+    if (target && nodeMessageKey(target)) targets.push(target);
   }
   return targets.length === 1 ? targets[0] : null;
 }
@@ -317,18 +390,16 @@ export function autoContinueKey(graph: FlowGraph, automessageNodeId: string): st
  * Siguiente automessage unido directo (sin botón ni condición). El cliente escribe y después se envía ese
  * mensaje: bienvenida de soporte → problema → solicitud de cédula.
  */
-export function textContinueKey(graph: FlowGraph, automessageNodeId: string): string | null {
+export function textContinueNode(graph: FlowGraph, automessageNodeId: string): FlowNode | null {
   const { byId, bySource } = indexOf(graph);
   const source = byId.get(automessageNodeId);
   if (!source || nodeType(source) !== NODE_TYPES.AUTOMESSAGE) return null;
   if (conditionAfter(graph, automessageNodeId)) return null;
-  const targets: string[] = [];
+  const targets: FlowNode[] = [];
   for (const edge of bySource.get(automessageNodeId) ?? []) {
     if (edgeActionId(edge)) continue;
     const target = byId.get(edge.target);
-    if (!target || nodeType(target) !== NODE_TYPES.AUTOMESSAGE) continue;
-    const key = nodeMessageKey(target);
-    if (key) targets.push(key);
+    if (target && nodeMessageKey(target)) targets.push(target);
   }
   return targets.length === 1 ? targets[0] : null;
 }
@@ -358,6 +429,12 @@ export function validateGraph(graph: FlowGraph, entryMessageKey: string): GraphV
       if (!buttonTitle(node)) errors.push(`El nodo ${node.id} (button) debe tener data.title o data.label`);
     } else if (type === NODE_TYPES.CONDITION) {
       if (!conditionType(node)) errors.push(`El nodo ${node.id} (condition) debe tener data.condition_type`);
+      else if (['numero_rango', 'number_range'].includes(conditionType(node)!)) {
+        const min = limit(node.data?.min);
+        const max = limit(node.data?.max);
+        if (min === null || max === null) errors.push(`La condición "${node.data?.label || node.id}" debe tener el número mínimo y el máximo`);
+        else if (min > max) errors.push(`En la condición "${node.data?.label || node.id}" el mínimo no puede ser mayor que el máximo`);
+      }
     }
   }
   if (!graph.nodes.some((node) => nodeType(node) === NODE_TYPES.AUTOMESSAGE && nodeMessageKey(node) === entryMessageKey)) {
@@ -370,6 +447,15 @@ export function validateGraph(graph: FlowGraph, entryMessageKey: string): GraphV
     }
   }
   return { valid: errors.length === 0, errors, message_keys: [...keys] };
+}
+
+/** Mensajes unidos a más de una condición: solo se evalúa la primera, así que la otra rama nunca se usa. */
+export function ambiguousConditions(graph: FlowGraph): string[] {
+  const byId = new Map(graph.nodes.map((node) => [node.id, node]));
+  return graph.nodes
+    .filter((node) => nodeType(node) === NODE_TYPES.AUTOMESSAGE)
+    .filter((node) => graph.edges.filter((edge) => edge.source === node.id && nodeType(byId.get(edge.target)) === NODE_TYPES.CONDITION).length > 1)
+    .map((node) => `"${node.data?.label || nodeMessageKey(node)}" está unido a dos condiciones y solo se usa la primera: pon una copia del mensaje en cada rama`);
 }
 
 /** Botones del grafo por message_key (lo que se guarda en `auto_messages.actions`, máximo 3). */

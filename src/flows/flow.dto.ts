@@ -26,6 +26,11 @@ export class FlowBodyDto {
   @MaxLength(500)
   regex_key: string;
 
+  /** Producto (número de WhatsApp) donde corre el flujo; null: todos. */
+  @IsOptional()
+  @IsString()
+  product_id?: string | null;
+
   /** Grafo completo de React Flow: `{ nodes, edges, viewport }`. También se aceptan nodes/edges/viewport sueltos. */
   @IsOptional()
   @IsObject()

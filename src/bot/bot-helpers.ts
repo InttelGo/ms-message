@@ -47,6 +47,14 @@ export const extractPlanNumber = (content: unknown): number | null => {
   return value >= 1 && value <= 10 ? value : null;
 };
 
+/** Número entero entre `min` y `max` (incluidos); un límite sin definir no se revisa. */
+export const extractNumberInRange = (content: unknown, min: number | null = null, max: number | null = null): number | null => {
+  const text = String(content ?? '').replace(INVISIBLE, '').trim();
+  if (!/^\d{1,15}$/.test(text)) return null;
+  const value = Number(text);
+  return (min === null || value >= min) && (max === null || value <= max) ? value : null;
+};
+
 export const planLabel = (plan: number): string | null => PLAN_OPTIONS[plan] ?? null;
 
 /** regex_key del flujo contra el texto del cliente (sin tildes, sin distinguir mayúsculas). */
@@ -67,6 +75,9 @@ const CONDITION_ALIASES: Record<string, string> = {
   cedula_valid: 'identification_valid',
   validar_cedula: 'identification_digits',
   es_numero: 'identification_digits',
+  cedula_base_datos: 'identification_registered',
+  cedula_combopay: 'identification_in_combopay',
+  numero_rango: 'number_range',
 };
 
 export const normalizeConditionType = (type: string | null | undefined): string | null => {

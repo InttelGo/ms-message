@@ -1,0 +1,260 @@
+[
+  {
+    "key": "proceso_pedir_cedula",
+    "title": "Proceso: pedir cédula",
+    "icon": "id-card",
+    "content": "🪪 Escribe el *número de cédula* del titular del servicio.\n\nSolo números. Ejemplo: 1234567890",
+    "actions": [],
+    "create_at": {
+      "$date": "2026-12-15T12:00:00.000Z"
+    },
+    "create_by": null,
+    "update_at": null,
+    "update_by": null,
+    "delete_at": null
+  },
+  {
+    "key": "error_proceso_cedula_formato",
+    "title": "Proceso: cédula mal escrita",
+    "icon": "alert-triangle",
+    "content": "⚠️ Ese número no es una cédula válida.\n\nEscríbela otra vez, solo con números. Ejemplo: 1234567890",
+    "actions": [],
+    "create_at": {
+      "$date": "2026-12-15T12:00:00.000Z"
+    },
+    "create_by": null,
+    "update_at": null,
+    "update_by": null,
+    "delete_at": null
+  },
+  {
+    "key": "error_proceso_cedula_no_registrada",
+    "title": "Proceso: cédula no registrada",
+    "icon": "alert-triangle",
+    "content": "🔎 No encontramos la cédula *{{cedula}}*.\n\nRevísala y escríbela otra vez. Si necesitas ayuda, toca el botón.",
+    "actions": [
+      {
+        "type": "reply",
+        "id": "proceso_asesor_button",
+        "title": "Hablar con asesor",
+        "target_message_key": "proceso_pasa_a_asesor"
+      }
+    ],
+    "create_at": {
+      "$date": "2026-12-15T12:00:00.000Z"
+    },
+    "create_by": null,
+    "update_at": null,
+    "update_by": null,
+    "delete_at": null
+  },
+  {
+    "key": "proceso_pasa_a_asesor",
+    "title": "Proceso: pasa a un asesor",
+    "icon": "user",
+    "content": "👨‍💼 Listo. Un asesor te responderá por este chat.",
+    "actions": [],
+    "create_at": {
+      "$date": "2026-12-15T12:00:00.000Z"
+    },
+    "create_by": null,
+    "update_at": null,
+    "update_by": null,
+    "delete_at": null
+  },
+  {
+    "key": "proceso_tipo_traslado",
+    "title": "Traslado: tipo",
+    "icon": "truck",
+    "content": "✅ ¡Gracias, *{{nombre}}*!\n\n🚚 ¿A dónde quieres pasar tu servicio? Toca una opción.",
+    "actions": [
+      {
+        "type": "reply",
+        "id": "traslado_interno_button",
+        "title": "Dentro de la casa",
+        "target_message_key": "proceso_traslado_interno_detalle"
+      },
+      {
+        "type": "reply",
+        "id": "traslado_externo_button",
+        "title": "A otra dirección",
+        "target_message_key": "proceso_traslado_externo_direccion"
+      }
+    ],
+    "create_at": {
+      "$date": "2026-12-15T12:00:00.000Z"
+    },
+    "create_by": null,
+    "update_at": null,
+    "update_by": null,
+    "delete_at": null
+  },
+  {
+    "key": "proceso_traslado_interno_detalle",
+    "title": "Traslado interno: detalle",
+    "icon": "home",
+    "content": "🏠 ¿Qué quieres mover y a qué parte de la casa?\n\nEjemplo: el módem, de la sala al cuarto.",
+    "actions": [],
+    "create_at": {
+      "$date": "2026-12-15T12:00:00.000Z"
+    },
+    "create_by": null,
+    "update_at": null,
+    "update_by": null,
+    "delete_at": null
+  },
+  {
+    "key": "proceso_traslado_interno_recibido",
+    "title": "Traslado interno: recibido",
+    "icon": "user-check",
+    "content": "✅ Recibimos tu solicitud:\n{{detalle_traslado}}\n\n👨‍💼 Un asesor te dirá el costo y el día de la visita.",
+    "actions": [],
+    "create_at": {
+      "$date": "2026-12-15T12:00:00.000Z"
+    },
+    "create_by": null,
+    "update_at": null,
+    "update_by": null,
+    "delete_at": null
+  },
+  {
+    "key": "proceso_traslado_externo_direccion",
+    "title": "Traslado externo: dirección",
+    "icon": "map-pin",
+    "content": "📍 Escribe el *barrio* y la *dirección nueva*.\n\nEjemplo: Barrio Centro, Calle 10 # 20-30",
+    "actions": [],
+    "create_at": {
+      "$date": "2026-12-15T12:00:00.000Z"
+    },
+    "create_by": null,
+    "update_at": null,
+    "update_by": null,
+    "delete_at": null
+  },
+  {
+    "key": "proceso_traslado_externo_fecha",
+    "title": "Traslado externo: fecha",
+    "icon": "calendar",
+    "content": "📅 ¿Qué día quieres el traslado?\n\nPídelo con mínimo *5 días* de anticipación. Ejemplo: 25 de enero",
+    "actions": [],
+    "create_at": {
+      "$date": "2026-12-15T12:00:00.000Z"
+    },
+    "create_by": null,
+    "update_at": null,
+    "update_by": null,
+    "delete_at": null
+  },
+  {
+    "key": "proceso_traslado_externo_recibido",
+    "title": "Traslado externo: recibido",
+    "icon": "user-check",
+    "content": "✅ Recibimos tu solicitud de traslado.\n\n📍 Dirección nueva: {{direccion_nueva}}\n📅 Día: {{fecha_traslado}}\n\n👨‍💼 Un asesor te dirá si hay cobertura, el costo y el día de la visita.",
+    "actions": [],
+    "create_at": {
+      "$date": "2026-12-15T12:00:00.000Z"
+    },
+    "create_by": null,
+    "update_at": null,
+    "update_by": null,
+    "delete_at": null
+  },
+  {
+    "key": "proceso_venta_nombre",
+    "title": "Venta: nombre",
+    "icon": "user",
+    "content": "✅ Elegiste: *{{plan}}*\n\n👤 ¿Cuál es tu nombre completo?",
+    "actions": [],
+    "create_at": {
+      "$date": "2026-12-15T12:00:00.000Z"
+    },
+    "create_by": null,
+    "update_at": null,
+    "update_by": null,
+    "delete_at": null
+  },
+  {
+    "key": "proceso_venta_direccion",
+    "title": "Venta: dirección",
+    "icon": "map-pin",
+    "content": "📍 ¿Dónde quieres el servicio? Escribe el *barrio* y la *dirección*.\n\nEjemplo: Barrio Centro, Calle 10 # 20-30",
+    "actions": [],
+    "create_at": {
+      "$date": "2026-12-15T12:00:00.000Z"
+    },
+    "create_by": null,
+    "update_at": null,
+    "update_by": null,
+    "delete_at": null
+  },
+  {
+    "key": "proceso_venta_recibida",
+    "title": "Venta: recibida",
+    "icon": "user-check",
+    "content": "🎉 ¡Gracias, *{{nombre}}*! Recibimos tu solicitud.\n\n📦 Plan: {{plan}}\n📍 Dirección: {{direccion}}\n\n👨‍💼 Un asesor te dirá si hay cobertura y te ayudará con la instalación.",
+    "actions": [],
+    "create_at": {
+      "$date": "2026-12-15T12:00:00.000Z"
+    },
+    "create_by": null,
+    "update_at": null,
+    "update_by": null,
+    "delete_at": null
+  },
+  {
+    "key": "proceso_soporte_tipo",
+    "title": "Soporte: tipo de falla",
+    "icon": "wrench",
+    "content": "✅ ¡Gracias, *{{nombre}}*!\n\n¿Qué problema tienes? Escribe el *número*:\n\n1. No tengo internet\n2. El internet está lento\n3. La televisión no funciona\n4. Otro problema",
+    "actions": [],
+    "create_at": {
+      "$date": "2026-12-15T12:00:00.000Z"
+    },
+    "create_by": null,
+    "update_at": null,
+    "update_by": null,
+    "delete_at": null
+  },
+  {
+    "key": "error_proceso_opcion",
+    "title": "Proceso: opción no válida",
+    "icon": "alert-triangle",
+    "content": "⚠️ Escribe solo un *número del {{minimo}} al {{maximo}}*.\n\nEjemplo: {{minimo}}",
+    "actions": [],
+    "create_at": {
+      "$date": "2026-12-15T12:00:00.000Z"
+    },
+    "create_by": null,
+    "update_at": null,
+    "update_by": null,
+    "delete_at": null
+  },
+  {
+    "key": "proceso_soporte_detalle",
+    "title": "Soporte: detalle",
+    "icon": "message-square",
+    "content": "📝 Cuéntanos qué pasa y desde cuándo.\n\nEjemplo: desde ayer no tengo internet y el módem tiene una luz roja.",
+    "actions": [],
+    "create_at": {
+      "$date": "2026-12-15T12:00:00.000Z"
+    },
+    "create_by": null,
+    "update_at": null,
+    "update_by": null,
+    "delete_at": null
+  },
+  {
+    "key": "proceso_soporte_recibido",
+    "title": "Soporte: recibido",
+    "icon": "user-check",
+    "content": "✅ Recibimos tu reporte:\n{{detalle_falla}}\n\n👨‍💼 Un asesor de soporte te responderá por este chat.",
+    "actions": [],
+    "create_at": {
+      "$date": "2026-12-15T12:00:00.000Z"
+    },
+    "create_by": null,
+    "update_at": null,
+    "update_by": null,
+    "delete_at": null
+  }
+]

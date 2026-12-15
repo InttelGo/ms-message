@@ -9,6 +9,9 @@ export interface FlowSeed {
   name: string;
   entry_message_key: string;
   regex_key: string;
+  /** Por defecto queda activo; los que se deben revisar antes de atender clientes van en false. */
+  active?: boolean;
+  description?: string;
   graph: { nodes: any[]; edges: any[]; viewport: { x: number; y: number; zoom: number } };
 }
 
@@ -24,11 +27,11 @@ const button = (id: string, x: number, y: number, actionId: string, title: strin
   position: { x, y },
   data: { actionId, title, label: title },
 });
-const condition = (id: string, x: number, y: number, conditionType: string, label: string, inputKey: string) => ({
+const condition = (id: string, x: number, y: number, conditionType: string, label: string, inputKey: string, extra: Record<string, unknown> = {}) => ({
   id,
   type: 'condition',
   position: { x, y },
-  data: { conditionType, label, inputKey, expectsUserInput: false },
+  data: { conditionType, label, inputKey, expectsUserInput: false, ...extra },
 });
 const edge = (id: string, source: string, target: string, targetMessageKey: string | null, handle?: 'si' | 'no', label: string | null = null) => ({
   id,
@@ -42,6 +45,160 @@ const edge = (id: string, source: string, target: string, targetMessageKey: stri
 
 const PLAN_INPUT = { inputKey: 'plan', expectsUserInput: true };
 const ADDRESS_INPUT = { inputKey: 'direccion', expectsUserInput: true };
+
+const input = (inputKey: string) => ({ inputKey, expectsUserInput: true });
+const ENDS = { endsFlow: true, expectsUserInput: false };
+/** Flecha entre dos cuadros; el destino lo completa `prepareGraphForSave`. */
+const link = (source: string, target: string, handle?: 'si' | 'no') =>
+  edge(`edge_${source}_${target}${handle ? `_${handle}` : ''}`, source, target, null, handle, handle === 'si' ? 'Sí' : handle === 'no' ? 'No' : null);
+
+/**
+ * Pide la cédula, revisa el formato y después que el titular esté registrado (ms-client). Cada error espera ahí mismo la
+ * cédula corregida. Termina en `next`.
+ */
+const identify = (next: string) => ({
+  nodes: [
+    message('pedir_cedula', 0, 0, 'proceso_pedir_cedula', 'Pedir cédula', 'id-card', input('cedula')),
+    condition('cedula_formato', 40, 180, 'cedula_valida', '¿Es una cédula?', 'cedula'),
+    message('cedula_mal_escrita', -340, 200, 'error_proceso_cedula_formato', 'Cédula mal escrita', 'alert-triangle', input('cedula')),
+    condition('cedula_registrada', 40, 360, 'cedula_base_datos', '¿Está registrada?', 'cedula'),
+    message('cedula_no_registrada', -340, 400, 'error_proceso_cedula_no_registrada', 'Cédula no registrada', 'alert-triangle', input('cedula')),
+    button('pedir_asesor', -340, 600, 'proceso_asesor_button', 'Hablar con asesor'),
+    message('pasa_a_asesor', -340, 700, 'proceso_pasa_a_asesor', 'Pasa a un asesor', 'user', ENDS),
+  ],
+  edges: [
+    link('pedir_cedula', 'cedula_formato'),
+    link('cedula_formato', 'cedula_registrada', 'si'),
+    link('cedula_formato', 'cedula_mal_escrita', 'no'),
+    link('cedula_mal_escrita', 'cedula_formato'),
+    link('cedula_registrada', next, 'si'),
+    link('cedula_registrada', 'cedula_no_registrada', 'no'),
+    link('cedula_no_registrada', 'cedula_formato'),
+    link('cedula_no_registrada', 'pedir_asesor'),
+    link('pedir_asesor', 'pasa_a_asesor'),
+  ],
+});
+
+/** Datos del traslado a otra vivienda. */
+const externalMove = (x: number, y: number) => ({
+  nodes: [
+    message('externo_direccion', x, y, 'proceso_traslado_externo_direccion', 'Dirección nueva', 'map-pin', input('direccion_nueva')),
+    message('externo_fecha', x, y + 180, 'proceso_traslado_externo_fecha', 'Fecha del traslado', 'calendar', input('fecha_traslado')),
+    message('externo_fin', x, y + 360, 'proceso_traslado_externo_recibido', 'Traslado externo recibido', 'user-check', ENDS),
+  ],
+  edges: [link('externo_direccion', 'externo_fecha'), link('externo_fecha', 'externo_fin')],
+});
+
+const VIEWPORT = { x: 360, y: 40, zoom: 0.6 };
+const SERVICE_WORDS = '(internet|servicio|senal|wifi|television|tv)';
+
+const transferIdentify = identify('tipo_traslado');
+const transferExternal = externalMove(320, 800);
+const externalIdentify = identify('externo_direccion');
+const externalOnly = externalMove(40, 560);
+const supportIdentify = identify('tipo_falla');
+
+/**
+ * Procesos que atiende el bot antes de pasar al asesor. Se crean desactivados: se revisan los textos, se les elige el
+ * producto y se activan desde la App. Las palabras clave van sin tildes (así se compara el mensaje del cliente).
+ */
+const PROCESS_FLOWS: FlowSeed[] = [
+  {
+    key: 'proceso_traslado',
+    name: 'Traslado',
+    description: 'Valida la cédula, pregunta si es interno o externo y recoge los datos.',
+    active: false,
+    entry_message_key: 'proceso_pedir_cedula',
+    // Si ya dijo que es externo o que se muda, arranca el de traslado externo.
+    regex_key: '^(?!.*(extern|mudanza|trasteo|mudar)).*(traslad|(mover|reubicar|correr|cambiar de (lugar|sitio)).{0,30}(modem|router|punto|cable))',
+    graph: {
+      nodes: [
+        ...transferIdentify.nodes,
+        message('tipo_traslado', 40, 560, 'proceso_tipo_traslado', 'Tipo de traslado', 'truck'),
+        button('boton_interno', -20, 700, 'traslado_interno_button', 'Dentro de la casa'),
+        button('boton_externo', 320, 700, 'traslado_externo_button', 'A otra dirección'),
+        message('interno_detalle', -20, 800, 'proceso_traslado_interno_detalle', 'Qué se va a mover', 'home', input('detalle_traslado')),
+        message('interno_fin', -20, 980, 'proceso_traslado_interno_recibido', 'Traslado interno recibido', 'user-check', ENDS),
+        ...transferExternal.nodes,
+      ],
+      edges: [
+        ...transferIdentify.edges,
+        link('tipo_traslado', 'boton_interno'),
+        link('tipo_traslado', 'boton_externo'),
+        link('boton_interno', 'interno_detalle'),
+        link('interno_detalle', 'interno_fin'),
+        link('boton_externo', 'externo_direccion'),
+        ...transferExternal.edges,
+      ],
+      viewport: VIEWPORT,
+    },
+  },
+  {
+    key: 'proceso_traslado_externo',
+    name: 'Traslado externo',
+    description: 'Valida la cédula y pide la dirección nueva y la fecha.',
+    active: false,
+    entry_message_key: 'proceso_pedir_cedula',
+    regex_key: 'traslad.{0,40}extern|mudanza|trasteo|\\bme\\s+(voy\\s+a\\s+)?mud|cambi\\w*.{0,20}(direccion|casa|domicilio|vivienda)',
+    graph: { nodes: [...externalIdentify.nodes, ...externalOnly.nodes], edges: [...externalIdentify.edges, ...externalOnly.edges], viewport: VIEWPORT },
+  },
+  {
+    key: 'proceso_venta',
+    name: 'Venta',
+    description: 'Muestra los planes y recoge el plan, el nombre y la dirección.',
+    active: false,
+    entry_message_key: AUTO_MESSAGE_KEYS.PLAN_LIST,
+    regex_key:
+      '\\bcontratar\\b|(adquirir|comprar|instalar).{0,25}(internet|plan|servicio|television)|(nuevo\\s+servicio|servicio\\s+nuevo)|quiero\\s+(tener\\s+|poner\\s+)?internet|\\bcobertura\\b',
+    graph: {
+      nodes: [
+        message('planes', 0, 0, AUTO_MESSAGE_KEYS.PLAN_LIST, 'Listado de planes', 'wifi', PLAN_INPUT),
+        condition('plan_valido', 40, 180, 'plan_number_1_10', '¿Plan del 1 al 10?', 'plan'),
+        message('plan_error', -340, 200, AUTO_MESSAGE_KEYS.PLAN_NUMBER_ERROR, 'Error número de plan', 'alert-triangle', PLAN_INPUT),
+        message('venta_nombre', 0, 360, 'proceso_venta_nombre', 'Nombre completo', 'user', input('nombre')),
+        message('venta_direccion', 0, 540, 'proceso_venta_direccion', 'Dirección de instalación', 'map-pin', ADDRESS_INPUT),
+        message('venta_fin', 0, 720, 'proceso_venta_recibida', 'Venta recibida', 'user-check', ENDS),
+      ],
+      edges: [
+        link('planes', 'plan_valido'),
+        link('plan_valido', 'venta_nombre', 'si'),
+        link('plan_valido', 'plan_error', 'no'),
+        link('plan_error', 'plan_valido'),
+        link('venta_nombre', 'venta_direccion'),
+        link('venta_direccion', 'venta_fin'),
+      ],
+      viewport: VIEWPORT,
+    },
+  },
+  {
+    key: 'proceso_soporte',
+    name: 'Soporte',
+    description: 'Valida la cédula, clasifica la falla (1 a 4) y pide el detalle.',
+    active: false,
+    entry_message_key: 'proceso_pedir_cedula',
+    regex_key:
+      `\\bsoporte\\b|no\\s+(tengo|hay|funciona|sirve|carga|llega).{0,25}${SERVICE_WORDS}|${SERVICE_WORDS}.{0,25}(lent[oa]|caid[oa]|intermitente|falla|no\\s+(funciona|sirve|carga|prende|llega))|sin\\s+${SERVICE_WORDS}|se\\s+(cayo|fue).{0,15}${SERVICE_WORDS}|(falla|dano|problema).{0,25}${SERVICE_WORDS}`,
+    graph: {
+      nodes: [
+        ...supportIdentify.nodes,
+        message('tipo_falla', 40, 560, 'proceso_soporte_tipo', 'Tipo de falla', 'wrench', input('tipo_falla')),
+        condition('falla_valida', 80, 740, 'numero_rango', '¿Número del 1 al 4?', 'tipo_falla', { min: 1, max: 4 }),
+        message('falla_error', 440, 760, 'error_proceso_opcion', 'Opción no válida', 'alert-triangle', input('tipo_falla')),
+        message('detalle_falla', 40, 920, 'proceso_soporte_detalle', 'Detalle de la falla', 'message-square', input('detalle_falla')),
+        message('soporte_fin', 40, 1100, 'proceso_soporte_recibido', 'Soporte recibido', 'user-check', ENDS),
+      ],
+      edges: [
+        ...supportIdentify.edges,
+        link('tipo_falla', 'falla_valida'),
+        link('falla_valida', 'detalle_falla', 'si'),
+        link('falla_valida', 'falla_error', 'no'),
+        link('falla_error', 'falla_valida'),
+        link('detalle_falla', 'soporte_fin'),
+      ],
+      viewport: VIEWPORT,
+    },
+  },
+];
 
 export const FLOWS: FlowSeed[] = [
   {
@@ -131,4 +288,5 @@ export const FLOWS: FlowSeed[] = [
       viewport: { x: 0, y: 0, zoom: 1 },
     },
   },
+  ...PROCESS_FLOWS,
 ];

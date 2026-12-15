@@ -199,6 +199,7 @@ export const flowSchema: CollectionSchema = {
           minLength: 1,
           description: 'Expresión regular que inicia el flujo (ej. hola|buenos días)',
         },
+        product_id: { bsonType: ['objectId', 'null'], description: 'Producto donde corre el flujo; null: todos' },
         graph: {
           bsonType: 'object',
           required: ['nodes', 'edges'],
@@ -255,6 +256,7 @@ export const flowUserStateSchema: CollectionSchema = {
         product_id: { bsonType: ['objectId', 'null'] },
         flow_key: { bsonType: ['string', 'null'] },
         current_message_key: { bsonType: 'string', minLength: 1 },
+        current_node_id: { bsonType: ['string', 'null'], description: 'Cuadro del grafo en que va el cliente' },
         variables: { bsonType: 'object' },
         status: { bsonType: 'string', enum: [...FLOW_USER_STATUSES] },
         conversation_id: { bsonType: ['objectId', 'null'] },

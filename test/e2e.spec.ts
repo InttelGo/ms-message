@@ -70,6 +70,12 @@ function stub(req: IncomingMessage, res: ServerResponse, raw: string): void {
     return json(200, { success: true, data: { services: found, total: found.length, hasMore: false } });
   }
   if (url.pathname === '/api/v1/client/search') {
+    if (body?.filters?.[0]?.column === 'identification') {
+      const value = body.filters[0].value;
+      if (value === '500000000') return json(500, { success: false });
+      const clients = value === '1000000015' ? [{ id: 15, identification: value, name1: 'ANA', name2: null, lastname1: 'Pérez', lastname2: null }] : [];
+      return json(200, { success: true, data: { clients, total: clients.length } });
+    }
     const ids = (body?.filters?.[0]?.value ?? []).map(Number);
     const clients = [
       { id: 15, identification: '1001', name1: 'Ana', name2: null, lastname1: 'Pérez', lastname2: null },
@@ -479,6 +485,110 @@ describe('ms-message (e2e)', () => {
     await inbound('wamid.in.agent.flow.2', 'Soporte', { type: 'interactive', text: undefined, interactive: { type: 'button_reply', button_reply: { id: 'soporte', title: 'Soporte' } } }).expect(200);
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(calls.filter((call) => call.path === '/graph/123/messages').slice(before)).toHaveLength(0);
+  });
+
+  it('pide la cédula en pago y en soporte sin mezclar las ramas, y solo en el producto del flujo', async () => {
+    const actor = { 'X-User-Id': '7' };
+    const http = () => request(app.getHttpServer());
+    for (const key of ['menu_cedulas', 'error_pago', 'error_soporte', 'falla_soporte']) {
+      await http().post('/api/v1/message/auto-messages').set(actor).send({ key, title: key, content: key }).expect(201);
+    }
+    const message = (id: string, key: string) => ({ id, type: 'automessage', position: { x: 0, y: 0 }, data: { message_key: key } });
+    const button = (id: string, title: string) => ({ id, type: 'button', position: { x: 0, y: 0 }, data: { action_id: id.slice(2), label: title } });
+    const condition = (id: string) => ({ id, type: 'condition', position: { x: 0, y: 0 }, data: { condition_type: 'cedula_valida' } });
+    const edge = (source: string, target: string, sourceHandle?: string) => ({ id: `${source}-${target}`, source, target, ...(sourceHandle ? { sourceHandle } : {}) });
+    const body = {
+      name: 'Cédulas',
+      entry_message_key: 'menu_cedulas',
+      regex_key: 'probar cedulas',
+      graph: {
+        nodes: [
+          message('menu', 'menu_cedulas'), button('b_ir_pago', 'Pagar'), button('b_ir_soporte', 'Soporte'),
+          // La misma solicitud en las dos ramas, y una copia sin salidas para volver después de cada error.
+          message('pide_pago', 'solicitar_identificacion'), condition('c_pago'), message('link', 'link_pago_generado'), message('err_pago', 'error_pago'), message('otra_pago', 'solicitar_identificacion'),
+          message('pide_sop', 'solicitar_identificacion'), condition('c_sop'), message('falla', 'falla_soporte'), message('err_sop', 'error_soporte'), message('otra_sop', 'solicitar_identificacion'),
+        ],
+        edges: [
+          edge('menu', 'b_ir_pago'), edge('menu', 'b_ir_soporte'), edge('b_ir_pago', 'pide_pago'), edge('b_ir_soporte', 'pide_sop'),
+          edge('pide_pago', 'c_pago'), edge('c_pago', 'link', 'si'), edge('c_pago', 'err_pago', 'no'), edge('err_pago', 'otra_pago'),
+          edge('pide_sop', 'c_sop'), edge('c_sop', 'falla', 'si'), edge('c_sop', 'err_sop', 'no'), edge('err_sop', 'otra_sop'),
+        ],
+      },
+    };
+    await http().post('/api/v1/message/flows').set(actor).send({ key: 'cedulas', ...body }).expect(201);
+    const db = mongo.db(DATABASE);
+    const keysAfter = async (send: () => Promise<unknown>): Promise<string[]> => {
+      const count = async () => ((await db.collection('conversation').findOne({ phone: WA_ID }))?.messages ?? []).filter((item: any) => !item.sender?.is_client);
+      const before = (await count()).length;
+      await send();
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      return (await count()).slice(before).map((item: any) => item.bot_key);
+    };
+    const tap = (id: string, action: string) => inbound(id, action, { type: 'interactive', text: undefined, interactive: { type: 'button_reply', button_reply: { id: action, title: action } } }).expect(200);
+
+    expect(await keysAfter(() => inbound('wamid.in.ced.1', 'probar cedulas').expect(200))).toEqual(['menu_cedulas']);
+    expect(await keysAfter(() => tap('wamid.in.ced.2', 'ir_soporte'))).toEqual(['solicitar_identificacion']);
+    // Mal escrita dos veces: solo el error de soporte, también después de volver a pedirla.
+    expect(await keysAfter(() => inbound('wamid.in.ced.3', '12x').expect(200))).toEqual(['error_soporte', 'solicitar_identificacion']);
+    expect(await keysAfter(() => inbound('wamid.in.ced.4', 'no sé').expect(200))).toEqual(['error_soporte', 'solicitar_identificacion']);
+    expect(await keysAfter(() => inbound('wamid.in.ced.5', '1234567890').expect(200))).toEqual(['falla_soporte']);
+
+    // Dos mensajes a la vez: se atienden en orden y el segundo ya está dentro del flujo.
+    expect(
+      await keysAfter(() => Promise.all([inbound('wamid.in.ced.6', 'probar cedulas').expect(200), inbound('wamid.in.ced.7', 'probar cedulas').expect(200)])),
+    ).toHaveLength(2);
+    expect(await keysAfter(() => tap('wamid.in.ced.8', 'ir_pago'))).toEqual(['solicitar_identificacion']);
+    expect(await keysAfter(() => inbound('wamid.in.ced.9', '12x').expect(200))).toEqual(['error_pago', 'solicitar_identificacion']);
+
+    // Con producto: en la lista sale cuál y en los demás números no arranca.
+    const other = new ObjectId();
+    await db.collection('products').insertOne({ _id: other, key: 'otro', name: 'Otro', phone_number_id: '999', bot_enabled: true, is_default: false, active: true, create_at: new Date(), delete_at: null });
+    await http().put('/api/v1/message/flows/key/cedulas').set(actor).send({ ...body, product_id: String(new ObjectId()) }).expect(404);
+    await http().put('/api/v1/message/flows/key/cedulas').set(actor).send({ ...body, product_id: String(other) }).expect(200);
+    // Sin el campo se conserva.
+    await http().put('/api/v1/message/flows/key/cedulas').set(actor).send(body).expect(200);
+    const found = await http().post('/api/v1/message/flows/search').send({ filters: [{ column: 'product_id', operator: 'equals', value: String(other) }] }).expect(200);
+    expect(found.body.data.items).toHaveLength(1);
+    expect(found.body.data.items[0]).toMatchObject({ key: 'cedulas', product_id: String(other), product: { id: String(other), name: 'Otro' } });
+    const editor = await http().get('/api/v1/message/flows/key/cedulas/graph').expect(200);
+    expect(editor.body.data).toMatchObject({ product_id: String(other), active: true });
+    await db.collection('flow_user_states').deleteMany({ user_id: WA_ID });
+    expect(await keysAfter(() => inbound('wamid.in.ced.10', 'probar cedulas').expect(200))).toEqual([]);
+    // De vuelta a todos los números.
+    await http().put('/api/v1/message/flows/key/cedulas').set(actor).send({ ...body, product_id: null }).expect(200);
+    expect(await keysAfter(() => inbound('wamid.in.ced.11', 'probar cedulas').expect(200))).toEqual(['menu_cedulas']);
+
+    await db.collection('products').deleteOne({ _id: other });
+    await db.collection('conversation_flows').deleteOne({ key: 'cedulas' });
+  });
+
+  it('atiende el proceso de soporte sembrado: cédula en la base de datos y opción de 1 a 4', async () => {
+    const http = () => request(app.getHttpServer());
+    const flow = (await http().get('/api/v1/message/flows/key/proceso_soporte').expect(200)).body.data;
+    expect(flow.active).toBe(false);
+    const replies = async (id: string, text: string): Promise<{ key: string | null; content: string }[]> => {
+      const read = async () => ((await mongo.db(DATABASE).collection('conversation').findOne({ phone: WA_ID }))?.messages ?? []).filter((item: any) => !item.sender?.is_client);
+      const before = (await read()).length;
+      await inbound(id, text).expect(200);
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      return (await read()).slice(before).map((item: any) => ({ key: item.bot_key, content: item.content }));
+    };
+    // Sembrado pero apagado: no le responde a nadie.
+    expect(await replies('wamid.in.sop.0', 'no tengo internet')).toEqual([]);
+    await http().put(`/api/v1/message/flows/${flow.id}/active`).set('X-User-Id', '7').send({ active: true }).expect(200);
+
+    const keys = async (id: string, text: string) => (await replies(id, text)).map((item) => item.key);
+    expect(await keys('wamid.in.sop.1', 'No tengo internet')).toEqual(['proceso_pedir_cedula']);
+    expect(await keys('wamid.in.sop.2', '12x')).toEqual(['error_proceso_cedula_formato']);
+    const unknown = await replies('wamid.in.sop.3', '999999999');
+    expect(unknown).toEqual([{ key: 'error_proceso_cedula_no_registrada', content: expect.stringContaining('999999999') }]);
+    // ms-client no responde: se avisa y sigue en el mismo paso.
+    expect(await replies('wamid.in.sop.4', '500000000')).toEqual([{ key: null, content: expect.stringContaining('no pudimos consultar') }]);
+    expect(await replies('wamid.in.sop.5', 'CC 1.000.000.015')).toEqual([{ key: 'proceso_soporte_tipo', content: expect.stringContaining('¡Gracias, *Ana*!') }]);
+    expect(await replies('wamid.in.sop.6', '9')).toEqual([{ key: 'error_proceso_opcion', content: expect.stringContaining('número del 1 al 4') }]);
+    expect(await keys('wamid.in.sop.7', '2')).toEqual(['proceso_soporte_detalle']);
+    expect(await replies('wamid.in.sop.8', 'Desde ayer, luz roja')).toEqual([{ key: 'proceso_soporte_recibido', content: expect.stringContaining('Desde ayer, luz roja') }]);
+    await http().put(`/api/v1/message/flows/${flow.id}/active`).set('X-User-Id', '7').send({ active: false }).expect(200);
   });
 
   it('envía una campaña solo a teléfonos de servicios y mide entregas, fallas y respuestas', async () => {

@@ -6,11 +6,12 @@ import { BotService } from './bot.service';
 import { ChatConfigController } from './chat-config.controller';
 import { ChatScheduleService } from './chat-schedule.service';
 import { ComboPayService } from './combopay.service';
+import { ConditionEvaluator } from './condition-evaluator';
 
 @Module({
   imports: [ConversationsModule, FlowsModule, AutoMessagesModule],
   controllers: [ChatConfigController],
-  providers: [BotService, ChatScheduleService, ComboPayService],
+  providers: [BotService, ConditionEvaluator, ChatScheduleService, ComboPayService],
   exports: [BotService, ChatScheduleService, ComboPayService],
 })
 export class BotModule {}

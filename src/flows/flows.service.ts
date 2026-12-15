@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { Filter } from 'mongodb';
+import type { Filter, ObjectId } from 'mongodb';
 import { BadRequest, Conflict, NotFound } from '../common/exceptions';
 import { toObjectId } from '../common/object-id';
 import { Page, PageQuery, paginate } from '../common/pagination';
@@ -8,7 +8,7 @@ import type { FlowDoc, FlowGraph } from '../database/documents';
 import { MongoService } from '../database/mongo.service';
 import { UserClient } from '../integrations/user.client';
 import { CreateFlowDto, FlowBodyDto } from './flow.dto';
-import { actionsByMessageKey, enrichEdges, prepareGraphForSave, RemovedEdge, toReactFlow, validateGraph } from './flow-graph';
+import { actionsByMessageKey, ambiguousConditions, enrichEdges, prepareGraphForSave, RemovedEdge, toReactFlow, validateGraph } from './flow-graph';
 
 export const DEFAULT_FLOW_KEY = 'flujo_principal';
 
@@ -20,9 +20,15 @@ const COLUMNS = {
   active: { type: 'bool' as const },
   entry_message_key: { type: 'string' as const },
   regex_key: { type: 'string' as const },
+  product_id: { type: 'object_id' as const },
 };
-const PAGE = { sortable: ['id', 'key', 'name', 'active', 'entry_message_key', 'regex_key', 'create_at', 'update_at'], default_sort: 'name', default_order: 'asc' as const };
+const PAGE = { sortable: ['id', 'key', 'name', 'active', 'entry_message_key', 'regex_key', 'product_id', 'create_at', 'update_at'], default_sort: 'name', default_order: 'asc' as const };
 const ALIVE: Filter<FlowDoc> = { delete_at: null };
+/** Flujos que pueden correr en ese número: los suyos y los que son para todos. */
+const runsIn = (productId: ObjectId): Filter<FlowDoc> => ({ $or: [{ product_id: productId }, { product_id: null }] });
+
+/** Producto del flujo para la lista y el editor; null: todos. */
+type WithProduct<T> = T & { product: { id: ObjectId; key: string; name: string } | null };
 
 export interface FlowSaveResult {
   flow: FlowDoc;
@@ -47,10 +53,10 @@ export class FlowsService {
     private readonly users: UserClient,
   ) {}
 
-  async list(query: PageQuery, filters?: SearchFilter[]): Promise<Page<FlowDoc>> {
+  async list(query: PageQuery, filters?: SearchFilter[]): Promise<Page<WithProduct<FlowDoc>>> {
     const filter = { $and: [ALIVE, buildFilter(filters, COLUMNS)] } as Filter<FlowDoc>;
     const page = await paginate(this.mongo.flows, filter, query, PAGE);
-    return { ...page, items: await this.users.attach(page.items) };
+    return { ...page, items: await this.attachProducts(await this.users.attach(page.items)) };
   }
 
   async getByKey(key: string): Promise<FlowDoc> {
@@ -65,7 +71,7 @@ export class FlowsService {
     const keys = flow.graph.nodes.map((node) => node.data?.message_key).filter(Boolean);
     const messages = await this.mongo.autoMessages.find({ key: { $in: keys }, delete_at: null }).toArray();
     const preview = toReactFlow(flow.graph, new Map(messages.map((message) => [message.key, message])));
-    return { key: flow.key, name: flow.name, entry_message_key: flow.entry_message_key, regex_key: flow.regex_key, ...preview };
+    return { key: flow.key, name: flow.name, entry_message_key: flow.entry_message_key, regex_key: flow.regex_key, active: flow.active, product_id: flow.product_id ?? null, ...preview };
   }
 
   async create(body: CreateFlowDto, actorId: number): Promise<FlowSaveResult> {
@@ -73,6 +79,7 @@ export class FlowsService {
       throw new Conflict('Ya existe un flujo con esa key');
     }
     const prepared = await this.prepare(body);
+    const productId = await this.requireProduct(body.product_id);
     const now = new Date();
     const doc = {
       key: body.key,
@@ -81,6 +88,7 @@ export class FlowsService {
       active: body.active !== false,
       entry_message_key: body.entry_message_key.trim(),
       regex_key: body.regex_key.trim(),
+      product_id: productId,
       graph: prepared.graph,
       create_at: now,
       create_by: actorId,
@@ -106,10 +114,13 @@ export class FlowsService {
       {
         $set: {
           name: body.name.trim(),
-          description: body.description?.trim() || null,
+          // Sin el campo se conserva (el editor de la App no la muestra).
+          ...(body.description !== undefined ? { description: body.description?.trim() || null } : {}),
           active: body.active !== false,
           entry_message_key: body.entry_message_key.trim(),
           regex_key: body.regex_key.trim(),
+          // Sin el campo se conserva el producto que ya tenía.
+          ...(body.product_id !== undefined ? { product_id: await this.requireProduct(body.product_id) } : {}),
           graph: prepared.graph,
           update_at: new Date(),
           update_by: actorId,
@@ -144,14 +155,30 @@ export class FlowsService {
     return { message: `Flujo ${flow.key} eliminado` };
   }
 
-  /** Flujos activos, primero los distintos al principal (campañas y flujos puntuales ganan). */
-  async activeFlows(): Promise<FlowDoc[]> {
-    const flows = await this.mongo.flows.find({ active: true, delete_at: null }).toArray();
-    return flows.sort((a, b) => (a.key === DEFAULT_FLOW_KEY ? 1 : 0) - (b.key === DEFAULT_FLOW_KEY ? 1 : 0));
+  /** Flujos activos de ese número: primero los propios del producto, después los de todos, y al final el principal. */
+  async activeFlows(productId: ObjectId): Promise<FlowDoc[]> {
+    const flows = await this.mongo.flows.find({ $and: [{ active: true, delete_at: null }, runsIn(productId)] }).toArray();
+    const order = (flow: FlowDoc) => (flow.product_id ? 0 : 2) + (flow.key === DEFAULT_FLOW_KEY ? 1 : 0);
+    return flows.sort((a, b) => order(a) - order(b));
   }
 
-  async activeByKey(key: string | null | undefined): Promise<FlowDoc | null> {
-    return this.mongo.flows.findOne({ key: key?.trim() || DEFAULT_FLOW_KEY, active: true, delete_at: null });
+  /** El flujo (sin key, el principal) si está activo y puede correr en ese número. */
+  async activeByKey(key: string | null | undefined, productId: ObjectId): Promise<FlowDoc | null> {
+    return this.mongo.flows.findOne({ $and: [{ key: key?.trim() || DEFAULT_FLOW_KEY, active: true, delete_at: null }, runsIn(productId)] });
+  }
+
+  private async attachProducts<T extends FlowDoc>(flows: T[]): Promise<WithProduct<T>[]> {
+    const ids = flows.map((flow) => flow.product_id).filter((id): id is ObjectId => Boolean(id));
+    const products = ids.length ? await this.mongo.products.find({ _id: { $in: ids } }, { projection: { key: 1, name: 1 } }).toArray() : [];
+    const byId = new Map(products.map((product) => [product._id.toHexString(), { id: product._id, key: product.key, name: product.name }]));
+    return flows.map((flow) => ({ ...flow, product: (flow.product_id && byId.get(flow.product_id.toHexString())) || null }));
+  }
+
+  private async requireProduct(value: string | null | undefined): Promise<ObjectId | null> {
+    if (!value?.trim()) return null;
+    const product = await this.mongo.products.findOne({ _id: toObjectId(value, 'product_id'), delete_at: null }, { projection: { _id: 1 } });
+    if (!product) throw new NotFound('El producto no existe');
+    return product._id;
   }
 
   private async prepare(body: FlowBodyDto): Promise<{ graph: FlowGraph; warnings: string[]; removed_edges: RemovedEdge[] }> {
@@ -178,6 +205,7 @@ export class FlowsService {
         removed_edges: prepared.removed_edges,
       });
     }
+    prepared.warnings.push(...ambiguousConditions(prepared.graph));
     return { ...prepared, graph: enrichEdges(prepared.graph) };
   }
 

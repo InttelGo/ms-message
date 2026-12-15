@@ -142,6 +142,8 @@ export interface FlowDoc extends Audit {
   active: boolean;
   entry_message_key: string;
   regex_key: string;
+  /** Producto donde corre; null (o sin el campo, en los viejos): todos. */
+  product_id?: ObjectId | null;
   graph: FlowGraph;
 }
 
@@ -153,6 +155,8 @@ export interface FlowUserStateDoc {
   product_id?: ObjectId | null;
   flow_key: string | null;
   current_message_key: string;
+  /** Cuadro exacto: el mismo mensaje puede estar en varias ramas. */
+  current_node_id?: string | null;
   variables: Record<string, unknown>;
   status: FlowUserStatus;
   conversation_id: ObjectId | null;

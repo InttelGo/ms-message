@@ -8,23 +8,25 @@ import { MongoService } from '../database/mongo.service';
 import { FlowUserStatesService } from '../flows/flow-user-states.service';
 import { FlowsService } from '../flows/flows.service';
 import {
-  autoContinueKey,
-  automessageKeyFrom,
+  autoContinueNode,
+  automessageNodeFrom,
+  automessageNodes,
   buttonsOf,
   conditionAfter,
+  conditionRule,
   edgesFrom,
   findAutomessageNode,
   nodeMessageKey,
   nodeType,
   NODE_TYPES,
   normalizeGraph,
-  textContinueKey,
+  stepNode,
+  textContinueNode,
 } from '../flows/flow-graph';
 import { buildReplyButtons, MetaClient } from '../integrations/meta.client';
 import { ProductsService } from '../products/products.service';
 import { AUTO_MESSAGE_KEYS } from './auto-message-keys';
 import {
-  evaluateCondition,
   extractIdentification,
   extractPlanNumber,
   isOnlyIdentification,
@@ -34,10 +36,12 @@ import {
 } from './bot-helpers';
 import { ChatScheduleService } from './chat-schedule.service';
 import { ComboPayService } from './combopay.service';
+import { ConditionEvaluator, ConditionUnavailable, evaluateText, Evaluator } from './condition-evaluator';
 
 const CLIENT_NOT_FOUND =
   'No encontramos facturas pendientes con esa cédula. Verifica el número e inténtalo de nuevo, o espera a un asesor.';
 const GENERAL_ERROR = 'Ocurrió un error al procesar tu solicitud. Un asesor te atenderá en breve.';
+const LOOKUP_ERROR = '⚠️ Ahora no pudimos consultar tu cédula. Escríbela otra vez en unos minutos o escribe *asesor*.';
 const PAY_BUTTON_TITLE = 'Paga tu factura aquí';
 /** WhatsApp puede descartar el segundo mensaje si va pegado al primero. */
 const CHAIN_DELAY_MS = 600;
@@ -45,11 +49,15 @@ const CHAIN_DELAY_MS = 600;
 interface Transition {
   via: 'button' | 'condition' | 'text';
   target_message_key: string;
+  /** Cuadro exacto del grafo: el mismo mensaje puede estar en varias ramas. */
+  target_node_id?: string | null;
   action_id?: string;
   condition_type?: string | null;
   passed?: boolean;
   /** Clave del dato que escribió el cliente antes de pasar al siguiente mensaje. */
   input_key?: string | null;
+  /** Datos que dejaron las condiciones (nombre, cédula, número). */
+  captured?: Record<string, unknown>;
 }
 
 export interface BotResult {
@@ -76,6 +84,8 @@ export interface BotInput {
 @Injectable()
 export class BotService {
   private readonly log = new Logger(BotService.name);
+  /** Último mensaje en proceso de cada cliente (por número de la empresa). */
+  private readonly queues = new Map<string, Promise<unknown>>();
 
   constructor(
     private readonly mongo: MongoService,
@@ -87,6 +97,7 @@ export class BotService {
     private readonly combopay: ComboPayService,
     private readonly meta: MetaClient,
     private readonly products: ProductsService,
+    private readonly conditions: ConditionEvaluator,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -99,7 +110,23 @@ export class BotService {
     return this.enabled && Boolean(product?.bot_enabled);
   }
 
-  async handle({ conversation, product, content, action_id }: BotInput): Promise<BotResult> {
+  /**
+   * Los mensajes de un mismo cliente se atienden en orden, uno a la vez: si llegan dos seguidos, el segundo ya ve el
+   * paso en que lo dejó el primero y no arranca otro flujo ni repite el error.
+   */
+  handle(input: BotInput): Promise<BotResult> {
+    const key = `${input.conversation.phone}:${input.product._id}`;
+    const previous = this.queues.get(key) ?? Promise.resolve();
+    const current = previous.catch(() => undefined).then(() => this.process(input));
+    this.queues.set(key, current);
+    const done = () => {
+      if (this.queues.get(key) === current) this.queues.delete(key);
+    };
+    current.then(done, done);
+    return current;
+  }
+
+  private async process({ conversation, product, content, action_id }: BotInput): Promise<BotResult> {
     const open = this.schedule.isOpen();
     const history = await this.history(conversation);
     const waId = conversation.phone;
@@ -124,12 +151,23 @@ export class BotService {
       (Boolean(state?.current_message_key && (state.status === 'active' || state.status === 'waiting_agent')) ||
         Boolean(lastBotKey && lastBotKey !== AUTO_MESSAGE_KEYS.ABSENCE));
     // Si quedó atascado en un error_* sin salida automática, se evalúa desde el siguiente mensaje del grafo.
-    const recovery = flow?.graph && lastBotKey?.startsWith('error_') ? autoContinueChain(flow.graph, lastBotKey)[0] ?? null : null;
-    const current = recovery || lastBotKey || flow?.entry_message_key || '';
+    const lastNode = flow?.graph ? currentNode(flow.graph, state, lastBotKey) : null;
+    const recovery = flow?.graph && lastNode && lastBotKey?.startsWith('error_') ? autoContinueChain(flow.graph, lastNode)[0] ?? null : null;
+    const current = nodeMessageKey(recovery ?? undefined) || lastBotKey || flow?.entry_message_key || '';
+    const currentNodeId = recovery?.id ?? (state?.current_node_id ? lastNode?.id : null) ?? null;
 
     // Primero se sigue el paso en curso (el problema de soporte no debe reabrir el menú).
     if (flow?.graph && inFlow && (lastBotKey || action_id)) {
-      const transition = resolveTransition(flow.graph, current, content, action_id);
+      let transition: Transition | null;
+      try {
+        transition = await resolveTransition(flow.graph, current, content, action_id, currentNodeId, this.conditions.evaluate);
+      } catch (error) {
+        if (!(error instanceof ConditionUnavailable)) throw error;
+        // Sin respuesta no se sabe si la cédula existe: se avisa y el cliente sigue en el mismo paso.
+        this.log.warn(`No se pudo consultar la cédula en "${current}" (${waId}): ${error.message}`);
+        await this.sendBotMessage(conversation, LOOKUP_ERROR, null);
+        return { handled: true, step: current, steps: [], via: 'condition' };
+      }
       if (transition?.via === 'condition' && !transition.passed) {
         // Queda en el log qué escribió el cliente cuando no pasa la validación (cédula, número de plan…).
         this.log.log(`Condición "${transition.condition_type}" no se cumplió en "${current}" (${waId}): ${JSON.stringify(content.slice(0, 60))}`);
@@ -164,9 +202,10 @@ export class BotService {
     }
 
     // Arranque: el primer flujo activo cuyo regex coincide (los distintos al principal van primero).
-    // Si el producto tiene un flujo propio, solo ese puede arrancar en su número.
+    // Si el producto tiene un flujo propio, solo ese puede arrancar en su número; si no, los de ese producto y los de todos.
     if (!action_id && open) {
-      const candidates = product.flow_key ? [await this.flows.activeByKey(product.flow_key)].filter((item): item is FlowDoc => Boolean(item)) : await this.flows.activeFlows();
+      const own = product.flow_key ? await this.flows.activeByKey(product.flow_key, product._id) : null;
+      const candidates = own ? [own] : await this.flows.activeFlows(product._id);
       for (const candidate of candidates) {
         if (candidate.graph && matchesRegexKey(content, candidate.regex_key)) {
           return this.start(candidate, conversation, history);
@@ -190,6 +229,7 @@ export class BotService {
       conversation_id: conversation._id,
       flow_key: state?.flow_key ?? null,
       current_message_key: currentKey,
+      current_node_id: state?.current_node_id ?? null,
       variables: state?.variables ?? {},
       status: 'closed',
     });
@@ -213,6 +253,7 @@ export class BotService {
       conversation_id: conversation._id,
       flow_key: flow.key,
       current_message_key: entry,
+      current_node_id: stepFor(flow.graph, entry)?.id ?? null,
       variables: {},
       status: 'active',
     });
@@ -223,6 +264,7 @@ export class BotService {
   private async apply(flow: FlowDoc, transition: Transition, content: string, conversation: ConversationSummary, state: FlowUserStateDoc | null): Promise<BotResult> {
     const variables = transitionVariables(transition, content, state?.variables ?? {}, state?.current_message_key ?? null);
     const target = transition.target_message_key;
+    const targetNode = stepFor(flow.graph, target, transition.target_node_id);
 
     if (target === AUTO_MESSAGE_KEYS.PAYMENT_LINK_GENERATED && (variables.identification || extractIdentification(content))) {
       const identification = String(variables.identification || extractIdentification(content));
@@ -232,6 +274,7 @@ export class BotService {
         conversation_id: conversation._id,
         flow_key: flow.key,
         current_message_key: target,
+        current_node_id: targetNode?.id ?? null,
         variables,
         status: 'active',
       });
@@ -239,9 +282,10 @@ export class BotService {
       return { handled: true, step: target, steps: [target], via: transition.via };
     }
 
-    const chain = autoContinueChain(flow.graph, target);
-    const finalKey = chain[chain.length - 1] ?? target;
-    const terminal = isTerminal(flow.graph, target) || isTerminal(flow.graph, finalKey);
+    const chain = targetNode ? autoContinueChain(flow.graph, targetNode) : [];
+    const finalNode = chain[chain.length - 1] ?? targetNode;
+    const finalKey = nodeMessageKey(finalNode ?? undefined) ?? target;
+    const terminal = Boolean(targetNode?.data?.ends_flow || finalNode?.data?.ends_flow);
     if (target.startsWith('error_') && chain.length === 0) {
       this.log.warn(`"${target}" no tiene salida automática; el cliente puede quedar atascado. Conéctalo a otro mensaje sin botón.`);
     }
@@ -251,15 +295,17 @@ export class BotService {
       conversation_id: conversation._id,
       flow_key: flow.key,
       current_message_key: finalKey,
+      current_node_id: finalNode?.id ?? null,
       variables,
       status: terminal ? 'waiting_agent' : 'active',
     });
     const steps = [target];
-    await this.sendFlowMessage(flow.graph, conversation, target, variables);
+    await this.sendFlowMessage(flow.graph, conversation, target, variables, targetNode);
     for (const next of chain) {
       await new Promise((resolve) => setTimeout(resolve, CHAIN_DELAY_MS));
-      await this.sendFlowMessage(flow.graph, conversation, next, variables);
-      steps.push(next);
+      const key = nodeMessageKey(next)!;
+      await this.sendFlowMessage(flow.graph, conversation, key, variables, next);
+      steps.push(key);
     }
     return { handled: true, step: finalKey, steps, via: transition.via };
   }
@@ -313,8 +359,7 @@ export class BotService {
     await this.sendBotMessage(conversation, await this.messages.render(key, variables), key);
   }
 
-  private async sendFlowMessage(graph: FlowGraph, conversation: ConversationSummary, key: string, variables: Record<string, unknown>): Promise<void> {
-    const node = findAutomessageNode(graph, key);
+  private async sendFlowMessage(graph: FlowGraph, conversation: ConversationSummary, key: string, variables: Record<string, unknown>, node = stepFor(graph, key)): Promise<void> {
     const actions = node ? buttonsOf(graph, node.id).map((button) => ({ id: button.action_id, title: button.title })) : [];
     await this.sendBotMessage(conversation, await this.messages.render(key, variables), key, actions);
   }
@@ -366,10 +411,11 @@ export class BotService {
 
   private async flowFor(state: FlowUserStateDoc | null, product: ProductDoc): Promise<FlowDoc | null> {
     if (state?.flow_key) {
-      const flow = await this.flows.activeByKey(state.flow_key);
+      const flow = await this.flows.activeByKey(state.flow_key, product._id);
       if (flow?.graph) return flow;
     }
-    return this.flows.activeByKey(product.flow_key ?? null);
+    const own = product.flow_key ? await this.flows.activeByKey(product.flow_key, product._id) : null;
+    return own ?? this.flows.activeByKey(null, product._id);
   }
 
   private async history(conversation: ConversationSummary): Promise<MessageDoc[]> {
@@ -412,75 +458,110 @@ function isTerminal(graph: FlowGraph, key: string): boolean {
   return Boolean(findAutomessageNode(graph, key)?.data?.ends_flow);
 }
 
-/** Cadena de saltos automáticos automessage → automessage (máximo 5). */
-export function autoContinueChain(graph: FlowGraph, start: string, max = 5): string[] {
-  const steps: string[] = [];
-  const visited = new Set<string>();
-  let current: string | null = start;
-  for (let index = 0; index < max && current && !visited.has(current); index++) {
-    visited.add(current);
-    const node = findAutomessageNode(graph, current);
-    if (!node) break;
-    const next = autoContinueKey(graph, node.id);
-    if (!next || visited.has(next)) break;
-    steps.push(next);
-    current = next;
+/** Cuadro donde va el cliente: el que se guardó o, en estados viejos (o si se borró del grafo), el primero con ese mensaje. */
+function currentNode(graph: FlowGraph, state: FlowUserStateDoc | null, key: string | null): FlowNode | null {
+  return stepFor(graph, key, state?.current_node_id);
+}
+
+function stepFor(graph: FlowGraph, key: string | null, nodeId?: string | null): FlowNode | null {
+  const nodes = automessageNodes(graph, key);
+  const node = nodes.find((item) => item.id === nodeId) ?? nodes[0];
+  return node ? stepNode(graph, node) : null;
+}
+
+/** Cadena de saltos automáticos automessage → automessage (máximo 5), sin repetir mensajes. */
+export function autoContinueChain(graph: FlowGraph, start: FlowNode, max = 5): FlowNode[] {
+  const steps: FlowNode[] = [];
+  const visited = new Set([nodeMessageKey(start)]);
+  let current = start;
+  while (steps.length < max) {
+    const next = autoContinueNode(graph, current.id);
+    if (!next || visited.has(nodeMessageKey(next))) break;
+    current = stepNode(graph, next);
+    visited.add(nodeMessageKey(current));
+    steps.push(current);
   }
   return steps;
 }
 
-/** Mensaje de entrada: entry_message_key si tiene botones; si no, el primer mensaje con botones (el menú). */
+/** Mensaje de entrada: entry_message_key si tiene botones o le pide un dato al cliente; si no, el primer mensaje con botones (el menú). */
 export function resolveEntryMessage(flow: FlowDoc): string {
   const configured = flow.entry_message_key.trim();
   const node = findAutomessageNode(flow.graph, configured);
-  if (node && buttonsOf(flow.graph, node.id).length > 0) return configured;
+  if (node && (buttonsOf(flow.graph, node.id).length > 0 || conditionAfter(flow.graph, node.id) || node.data?.expects_user_input)) return configured;
   const menu = normalizeGraph(flow.graph).nodes.find((item) => nodeType(item) === NODE_TYPES.AUTOMESSAGE && buttonsOf(flow.graph, item.id).length > 0);
   return (menu && nodeMessageKey(menu)) || configured;
 }
 
 /**
- * Siguiente paso desde el mensaje en curso. Si el mismo mensaje está varias veces en el grafo (p. ej. la solicitud de
- * cédula copiada para volver después del error), se prueba primero la copia que tiene condición o botones.
+ * Siguiente paso desde el mensaje en curso. Con `nodeId` solo se mira ese cuadro: si la cédula se pide en pago y en
+ * soporte, cada rama usa su propia validación y su propio error. Sin él (estados viejos) se prueba primero la copia que
+ * tiene condición o botones.
  */
-export function resolveTransition(graph: FlowGraph, currentKey: string, content: string, actionId: string | null): Transition | null {
+export async function resolveTransition(
+  graph: FlowGraph,
+  currentKey: string,
+  content: string,
+  actionId: string | null,
+  nodeId: string | null = null,
+  evaluate: Evaluator = evaluateText,
+): Promise<Transition | null> {
   const nodes = automessageNodes(graph, currentKey);
+  const exact = nodes.find((node) => node.id === nodeId);
+  if (exact) {
+    const transition = await transitionFrom(graph, stepNode(graph, exact), content, actionId, evaluate);
+    // Un botón de un mensaje anterior (de otra copia) sí puede seguir desde su cuadro; el texto libre no.
+    if (transition || !actionId) return transition;
+  }
   const ordered = [
     ...nodes.filter((node) => conditionAfter(graph, node.id) || buttonsOf(graph, node.id).length > 0),
     ...nodes.filter((node) => !conditionAfter(graph, node.id) && buttonsOf(graph, node.id).length === 0),
   ];
   for (const node of ordered) {
-    const transition = transitionFrom(graph, node, content, actionId);
+    const transition = await transitionFrom(graph, node, content, actionId, evaluate);
     if (transition) return transition;
   }
   return null;
 }
 
-function automessageNodes(graph: FlowGraph, messageKey: string): FlowNode[] {
-  return normalizeGraph(graph).nodes.filter((item) => nodeType(item) === NODE_TYPES.AUTOMESSAGE && nodeMessageKey(item) === messageKey);
-}
-
-function transitionFrom(graph: FlowGraph, node: FlowNode, content: string, actionId: string | null): Transition | null {
+async function transitionFrom(graph: FlowGraph, node: FlowNode, content: string, actionId: string | null, evaluate: Evaluator): Promise<Transition | null> {
   if (actionId) {
-    const target = buttonsOf(graph, node.id).find((button) => button.action_id === actionId)?.target_message_key;
-    if (target) return { via: 'button', target_message_key: target, action_id: actionId };
+    const button = buttonsOf(graph, node.id).find((item) => item.action_id === actionId);
+    const target = button ? automessageNodeFrom(graph, button.node_id) : null;
+    if (target) return { via: 'button', target_message_key: nodeMessageKey(target)!, target_node_id: target.id, action_id: actionId };
   }
-  const condition = conditionAfter(graph, node.id);
+  let condition = conditionAfter(graph, node.id);
+  const inputKey = firstText(node.data?.input_key, condition?.input_key);
   if (!condition?.condition_type) {
-    const next = content.trim() ? textContinueKey(graph, node.id) : null;
+    const next = content.trim() ? textContinueNode(graph, node.id) : null;
     if (!next) return null;
-    const inputKey = firstText(node.data?.input_key, node.data?.inputKey);
-    return { via: 'text', target_message_key: next, input_key: inputKey };
+    return { via: 'text', target_message_key: nodeMessageKey(next)!, target_node_id: next.id, input_key: inputKey };
   }
-  const passed = evaluateCondition(condition.condition_type, content);
-  const handle = passed ? 'si' : 'no';
-  const outgoing = edgesFrom(graph, condition.node_id);
-  const branch = outgoing.find((edge) => edge.sourceHandle === handle) ?? outgoing.find((edge) => String(edge.label ?? '').toLowerCase() === handle);
-  const target = branch ? automessageKeyFrom(graph, branch.target) : null;
-  return target ? { via: 'condition', target_message_key: target, condition_type: condition.condition_type, passed } : null;
+  // Una condición puede llevar a otra (formato de la cédula → ¿está registrada?): se siguen hasta llegar a un mensaje.
+  const captured: Record<string, unknown> = {};
+  const visited = new Set<string>();
+  while (condition?.condition_type && !visited.has(condition.node_id)) {
+    const rule = condition;
+    visited.add(rule.node_id);
+    const { passed, variables } = await evaluate(rule, content);
+    Object.assign(captured, variables);
+    const handle = passed ? 'si' : 'no';
+    const outgoing = edgesFrom(graph, rule.node_id);
+    const branch = outgoing.find((edge) => edge.sourceHandle === handle) ?? outgoing.find((edge) => String(edge.label ?? '').toLowerCase() === handle);
+    if (!branch) return null;
+    condition = conditionRule(graph, branch.target);
+    if (condition) continue;
+    const target = automessageNodeFrom(graph, branch.target);
+    return target
+      ? { via: 'condition', target_message_key: nodeMessageKey(target)!, target_node_id: target.id, condition_type: rule.condition_type, passed, input_key: inputKey, captured }
+      : null;
+  }
+  return null;
 }
 
 export function transitionVariables(transition: Transition, content: string, current: Record<string, unknown>, currentKey: string | null): Record<string, unknown> {
   const variables = { ...current };
+  if (transition.via === 'condition' && transition.passed && transition.input_key && content.trim()) variables[transition.input_key] = content.trim();
   const condition = normalizeConditionType(transition.condition_type);
   const text = content.trim();
   if (transition.via === 'condition' && condition === 'plan_number_1_10') {
@@ -506,5 +587,6 @@ export function transitionVariables(transition: Transition, content: string, cur
   if (text && transition.target_message_key === AUTO_MESSAGE_KEYS.ADVISOR_REQUEST) {
     variables.problema = text;
   }
+  Object.assign(variables, transition.captured);
   return variables;
 }

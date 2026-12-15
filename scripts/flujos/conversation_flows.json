@@ -1,0 +1,1369 @@
+[
+  {
+    "key": "proceso_traslado",
+    "name": "Traslado",
+    "description": "Valida la cédula, pregunta si es interno o externo y recoge los datos.",
+    "active": false,
+    "product_id": null,
+    "entry_message_key": "proceso_pedir_cedula",
+    "regex_key": "^(?!.*(extern|mudanza|trasteo|mudar)).*(traslad|(mover|reubicar|correr|cambiar de (lugar|sitio)).{0,30}(modem|router|punto|cable))",
+    "graph": {
+      "nodes": [
+        {
+          "id": "pedir_cedula",
+          "type": "automessage",
+          "position": {
+            "x": 0,
+            "y": 0
+          },
+          "data": {
+            "message_key": "proceso_pedir_cedula",
+            "label": "Pedir cédula",
+            "icon": "id-card",
+            "content_preview": null,
+            "ends_flow": false,
+            "input_key": "cedula",
+            "expects_user_input": true
+          }
+        },
+        {
+          "id": "cedula_formato",
+          "type": "condition",
+          "position": {
+            "x": 40,
+            "y": 180
+          },
+          "data": {
+            "condition_type": "cedula_valida",
+            "label": "¿Es una cédula?",
+            "input_key": "cedula",
+            "expects_user_input": false
+          }
+        },
+        {
+          "id": "cedula_mal_escrita",
+          "type": "automessage",
+          "position": {
+            "x": -340,
+            "y": 200
+          },
+          "data": {
+            "message_key": "error_proceso_cedula_formato",
+            "label": "Cédula mal escrita",
+            "icon": "alert-triangle",
+            "content_preview": null,
+            "ends_flow": false,
+            "input_key": "cedula",
+            "expects_user_input": true
+          }
+        },
+        {
+          "id": "cedula_registrada",
+          "type": "condition",
+          "position": {
+            "x": 40,
+            "y": 360
+          },
+          "data": {
+            "condition_type": "cedula_base_datos",
+            "label": "¿Está registrada?",
+            "input_key": "cedula",
+            "expects_user_input": false
+          }
+        },
+        {
+          "id": "cedula_no_registrada",
+          "type": "automessage",
+          "position": {
+            "x": -340,
+            "y": 400
+          },
+          "data": {
+            "message_key": "error_proceso_cedula_no_registrada",
+            "label": "Cédula no registrada",
+            "icon": "alert-triangle",
+            "content_preview": null,
+            "ends_flow": false,
+            "input_key": "cedula",
+            "expects_user_input": true
+          }
+        },
+        {
+          "id": "pedir_asesor",
+          "type": "button",
+          "position": {
+            "x": -340,
+            "y": 600
+          },
+          "data": {
+            "action_id": "proceso_asesor_button",
+            "title": "Hablar con asesor",
+            "label": "Hablar con asesor"
+          }
+        },
+        {
+          "id": "pasa_a_asesor",
+          "type": "automessage",
+          "position": {
+            "x": -340,
+            "y": 700
+          },
+          "data": {
+            "message_key": "proceso_pasa_a_asesor",
+            "label": "Pasa a un asesor",
+            "icon": "user",
+            "content_preview": null,
+            "ends_flow": true,
+            "expects_user_input": false
+          }
+        },
+        {
+          "id": "tipo_traslado",
+          "type": "automessage",
+          "position": {
+            "x": 40,
+            "y": 560
+          },
+          "data": {
+            "message_key": "proceso_tipo_traslado",
+            "label": "Tipo de traslado",
+            "icon": "truck",
+            "content_preview": null,
+            "ends_flow": false
+          }
+        },
+        {
+          "id": "boton_interno",
+          "type": "button",
+          "position": {
+            "x": -20,
+            "y": 700
+          },
+          "data": {
+            "action_id": "traslado_interno_button",
+            "title": "Dentro de la casa",
+            "label": "Dentro de la casa"
+          }
+        },
+        {
+          "id": "boton_externo",
+          "type": "button",
+          "position": {
+            "x": 320,
+            "y": 700
+          },
+          "data": {
+            "action_id": "traslado_externo_button",
+            "title": "A otra dirección",
+            "label": "A otra dirección"
+          }
+        },
+        {
+          "id": "interno_detalle",
+          "type": "automessage",
+          "position": {
+            "x": -20,
+            "y": 800
+          },
+          "data": {
+            "message_key": "proceso_traslado_interno_detalle",
+            "label": "Qué se va a mover",
+            "icon": "home",
+            "content_preview": null,
+            "ends_flow": false,
+            "input_key": "detalle_traslado",
+            "expects_user_input": true
+          }
+        },
+        {
+          "id": "interno_fin",
+          "type": "automessage",
+          "position": {
+            "x": -20,
+            "y": 980
+          },
+          "data": {
+            "message_key": "proceso_traslado_interno_recibido",
+            "label": "Traslado interno recibido",
+            "icon": "user-check",
+            "content_preview": null,
+            "ends_flow": true,
+            "expects_user_input": false
+          }
+        },
+        {
+          "id": "externo_direccion",
+          "type": "automessage",
+          "position": {
+            "x": 320,
+            "y": 800
+          },
+          "data": {
+            "message_key": "proceso_traslado_externo_direccion",
+            "label": "Dirección nueva",
+            "icon": "map-pin",
+            "content_preview": null,
+            "ends_flow": false,
+            "input_key": "direccion_nueva",
+            "expects_user_input": true
+          }
+        },
+        {
+          "id": "externo_fecha",
+          "type": "automessage",
+          "position": {
+            "x": 320,
+            "y": 980
+          },
+          "data": {
+            "message_key": "proceso_traslado_externo_fecha",
+            "label": "Fecha del traslado",
+            "icon": "calendar",
+            "content_preview": null,
+            "ends_flow": false,
+            "input_key": "fecha_traslado",
+            "expects_user_input": true
+          }
+        },
+        {
+          "id": "externo_fin",
+          "type": "automessage",
+          "position": {
+            "x": 320,
+            "y": 1160
+          },
+          "data": {
+            "message_key": "proceso_traslado_externo_recibido",
+            "label": "Traslado externo recibido",
+            "icon": "user-check",
+            "content_preview": null,
+            "ends_flow": true,
+            "expects_user_input": false
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "edge_pedir_cedula_cedula_formato",
+          "source": "pedir_cedula",
+          "target": "cedula_formato",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "cedula_formato",
+            "target_message_key": "proceso_tipo_traslado"
+          }
+        },
+        {
+          "id": "edge_cedula_formato_cedula_registrada_si",
+          "source": "cedula_formato",
+          "target": "cedula_registrada",
+          "type": "smoothstep",
+          "label": "Sí",
+          "data": {
+            "action_id": null,
+            "target_node_id": "cedula_registrada",
+            "target_message_key": "proceso_tipo_traslado"
+          },
+          "sourceHandle": "si"
+        },
+        {
+          "id": "edge_cedula_formato_cedula_mal_escrita_no",
+          "source": "cedula_formato",
+          "target": "cedula_mal_escrita",
+          "type": "smoothstep",
+          "label": "No",
+          "data": {
+            "action_id": null,
+            "target_node_id": "cedula_mal_escrita",
+            "target_message_key": "error_proceso_cedula_formato"
+          },
+          "sourceHandle": "no"
+        },
+        {
+          "id": "edge_cedula_mal_escrita_cedula_formato",
+          "source": "cedula_mal_escrita",
+          "target": "cedula_formato",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "cedula_formato",
+            "target_message_key": "proceso_tipo_traslado"
+          }
+        },
+        {
+          "id": "edge_cedula_registrada_tipo_traslado_si",
+          "source": "cedula_registrada",
+          "target": "tipo_traslado",
+          "type": "smoothstep",
+          "label": "Sí",
+          "data": {
+            "action_id": null,
+            "target_node_id": "tipo_traslado",
+            "target_message_key": "proceso_tipo_traslado"
+          },
+          "sourceHandle": "si"
+        },
+        {
+          "id": "edge_cedula_registrada_cedula_no_registrada_no",
+          "source": "cedula_registrada",
+          "target": "cedula_no_registrada",
+          "type": "smoothstep",
+          "label": "No",
+          "data": {
+            "action_id": null,
+            "target_node_id": "cedula_no_registrada",
+            "target_message_key": "error_proceso_cedula_no_registrada"
+          },
+          "sourceHandle": "no"
+        },
+        {
+          "id": "edge_cedula_no_registrada_cedula_formato",
+          "source": "cedula_no_registrada",
+          "target": "cedula_formato",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "cedula_formato",
+            "target_message_key": "proceso_tipo_traslado"
+          }
+        },
+        {
+          "id": "edge_cedula_no_registrada_pedir_asesor",
+          "source": "cedula_no_registrada",
+          "target": "pedir_asesor",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "pedir_asesor",
+            "target_message_key": "proceso_pasa_a_asesor"
+          }
+        },
+        {
+          "id": "edge_pedir_asesor_pasa_a_asesor",
+          "source": "pedir_asesor",
+          "target": "pasa_a_asesor",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "pasa_a_asesor",
+            "target_message_key": "proceso_pasa_a_asesor"
+          }
+        },
+        {
+          "id": "edge_tipo_traslado_boton_interno",
+          "source": "tipo_traslado",
+          "target": "boton_interno",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "boton_interno",
+            "target_message_key": "proceso_traslado_interno_detalle"
+          }
+        },
+        {
+          "id": "edge_tipo_traslado_boton_externo",
+          "source": "tipo_traslado",
+          "target": "boton_externo",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "boton_externo",
+            "target_message_key": "proceso_traslado_externo_direccion"
+          }
+        },
+        {
+          "id": "edge_boton_interno_interno_detalle",
+          "source": "boton_interno",
+          "target": "interno_detalle",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "interno_detalle",
+            "target_message_key": "proceso_traslado_interno_detalle"
+          }
+        },
+        {
+          "id": "edge_interno_detalle_interno_fin",
+          "source": "interno_detalle",
+          "target": "interno_fin",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "interno_fin",
+            "target_message_key": "proceso_traslado_interno_recibido"
+          }
+        },
+        {
+          "id": "edge_boton_externo_externo_direccion",
+          "source": "boton_externo",
+          "target": "externo_direccion",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "externo_direccion",
+            "target_message_key": "proceso_traslado_externo_direccion"
+          }
+        },
+        {
+          "id": "edge_externo_direccion_externo_fecha",
+          "source": "externo_direccion",
+          "target": "externo_fecha",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "externo_fecha",
+            "target_message_key": "proceso_traslado_externo_fecha"
+          }
+        },
+        {
+          "id": "edge_externo_fecha_externo_fin",
+          "source": "externo_fecha",
+          "target": "externo_fin",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "externo_fin",
+            "target_message_key": "proceso_traslado_externo_recibido"
+          }
+        }
+      ],
+      "viewport": {
+        "x": 360,
+        "y": 40,
+        "zoom": 0.6
+      }
+    },
+    "create_at": {
+      "$date": "2026-12-15T12:00:00.000Z"
+    },
+    "create_by": null,
+    "update_at": null,
+    "update_by": null,
+    "delete_at": null
+  },
+  {
+    "key": "proceso_traslado_externo",
+    "name": "Traslado externo",
+    "description": "Valida la cédula y pide la dirección nueva y la fecha.",
+    "active": false,
+    "product_id": null,
+    "entry_message_key": "proceso_pedir_cedula",
+    "regex_key": "traslad.{0,40}extern|mudanza|trasteo|\\bme\\s+(voy\\s+a\\s+)?mud|cambi\\w*.{0,20}(direccion|casa|domicilio|vivienda)",
+    "graph": {
+      "nodes": [
+        {
+          "id": "pedir_cedula",
+          "type": "automessage",
+          "position": {
+            "x": 0,
+            "y": 0
+          },
+          "data": {
+            "message_key": "proceso_pedir_cedula",
+            "label": "Pedir cédula",
+            "icon": "id-card",
+            "content_preview": null,
+            "ends_flow": false,
+            "input_key": "cedula",
+            "expects_user_input": true
+          }
+        },
+        {
+          "id": "cedula_formato",
+          "type": "condition",
+          "position": {
+            "x": 40,
+            "y": 180
+          },
+          "data": {
+            "condition_type": "cedula_valida",
+            "label": "¿Es una cédula?",
+            "input_key": "cedula",
+            "expects_user_input": false
+          }
+        },
+        {
+          "id": "cedula_mal_escrita",
+          "type": "automessage",
+          "position": {
+            "x": -340,
+            "y": 200
+          },
+          "data": {
+            "message_key": "error_proceso_cedula_formato",
+            "label": "Cédula mal escrita",
+            "icon": "alert-triangle",
+            "content_preview": null,
+            "ends_flow": false,
+            "input_key": "cedula",
+            "expects_user_input": true
+          }
+        },
+        {
+          "id": "cedula_registrada",
+          "type": "condition",
+          "position": {
+            "x": 40,
+            "y": 360
+          },
+          "data": {
+            "condition_type": "cedula_base_datos",
+            "label": "¿Está registrada?",
+            "input_key": "cedula",
+            "expects_user_input": false
+          }
+        },
+        {
+          "id": "cedula_no_registrada",
+          "type": "automessage",
+          "position": {
+            "x": -340,
+            "y": 400
+          },
+          "data": {
+            "message_key": "error_proceso_cedula_no_registrada",
+            "label": "Cédula no registrada",
+            "icon": "alert-triangle",
+            "content_preview": null,
+            "ends_flow": false,
+            "input_key": "cedula",
+            "expects_user_input": true
+          }
+        },
+        {
+          "id": "pedir_asesor",
+          "type": "button",
+          "position": {
+            "x": -340,
+            "y": 600
+          },
+          "data": {
+            "action_id": "proceso_asesor_button",
+            "title": "Hablar con asesor",
+            "label": "Hablar con asesor"
+          }
+        },
+        {
+          "id": "pasa_a_asesor",
+          "type": "automessage",
+          "position": {
+            "x": -340,
+            "y": 700
+          },
+          "data": {
+            "message_key": "proceso_pasa_a_asesor",
+            "label": "Pasa a un asesor",
+            "icon": "user",
+            "content_preview": null,
+            "ends_flow": true,
+            "expects_user_input": false
+          }
+        },
+        {
+          "id": "externo_direccion",
+          "type": "automessage",
+          "position": {
+            "x": 40,
+            "y": 560
+          },
+          "data": {
+            "message_key": "proceso_traslado_externo_direccion",
+            "label": "Dirección nueva",
+            "icon": "map-pin",
+            "content_preview": null,
+            "ends_flow": false,
+            "input_key": "direccion_nueva",
+            "expects_user_input": true
+          }
+        },
+        {
+          "id": "externo_fecha",
+          "type": "automessage",
+          "position": {
+            "x": 40,
+            "y": 740
+          },
+          "data": {
+            "message_key": "proceso_traslado_externo_fecha",
+            "label": "Fecha del traslado",
+            "icon": "calendar",
+            "content_preview": null,
+            "ends_flow": false,
+            "input_key": "fecha_traslado",
+            "expects_user_input": true
+          }
+        },
+        {
+          "id": "externo_fin",
+          "type": "automessage",
+          "position": {
+            "x": 40,
+            "y": 920
+          },
+          "data": {
+            "message_key": "proceso_traslado_externo_recibido",
+            "label": "Traslado externo recibido",
+            "icon": "user-check",
+            "content_preview": null,
+            "ends_flow": true,
+            "expects_user_input": false
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "edge_pedir_cedula_cedula_formato",
+          "source": "pedir_cedula",
+          "target": "cedula_formato",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "cedula_formato",
+            "target_message_key": "proceso_traslado_externo_direccion"
+          }
+        },
+        {
+          "id": "edge_cedula_formato_cedula_registrada_si",
+          "source": "cedula_formato",
+          "target": "cedula_registrada",
+          "type": "smoothstep",
+          "label": "Sí",
+          "data": {
+            "action_id": null,
+            "target_node_id": "cedula_registrada",
+            "target_message_key": "proceso_traslado_externo_direccion"
+          },
+          "sourceHandle": "si"
+        },
+        {
+          "id": "edge_cedula_formato_cedula_mal_escrita_no",
+          "source": "cedula_formato",
+          "target": "cedula_mal_escrita",
+          "type": "smoothstep",
+          "label": "No",
+          "data": {
+            "action_id": null,
+            "target_node_id": "cedula_mal_escrita",
+            "target_message_key": "error_proceso_cedula_formato"
+          },
+          "sourceHandle": "no"
+        },
+        {
+          "id": "edge_cedula_mal_escrita_cedula_formato",
+          "source": "cedula_mal_escrita",
+          "target": "cedula_formato",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "cedula_formato",
+            "target_message_key": "proceso_traslado_externo_direccion"
+          }
+        },
+        {
+          "id": "edge_cedula_registrada_externo_direccion_si",
+          "source": "cedula_registrada",
+          "target": "externo_direccion",
+          "type": "smoothstep",
+          "label": "Sí",
+          "data": {
+            "action_id": null,
+            "target_node_id": "externo_direccion",
+            "target_message_key": "proceso_traslado_externo_direccion"
+          },
+          "sourceHandle": "si"
+        },
+        {
+          "id": "edge_cedula_registrada_cedula_no_registrada_no",
+          "source": "cedula_registrada",
+          "target": "cedula_no_registrada",
+          "type": "smoothstep",
+          "label": "No",
+          "data": {
+            "action_id": null,
+            "target_node_id": "cedula_no_registrada",
+            "target_message_key": "error_proceso_cedula_no_registrada"
+          },
+          "sourceHandle": "no"
+        },
+        {
+          "id": "edge_cedula_no_registrada_cedula_formato",
+          "source": "cedula_no_registrada",
+          "target": "cedula_formato",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "cedula_formato",
+            "target_message_key": "proceso_traslado_externo_direccion"
+          }
+        },
+        {
+          "id": "edge_cedula_no_registrada_pedir_asesor",
+          "source": "cedula_no_registrada",
+          "target": "pedir_asesor",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "pedir_asesor",
+            "target_message_key": "proceso_pasa_a_asesor"
+          }
+        },
+        {
+          "id": "edge_pedir_asesor_pasa_a_asesor",
+          "source": "pedir_asesor",
+          "target": "pasa_a_asesor",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "pasa_a_asesor",
+            "target_message_key": "proceso_pasa_a_asesor"
+          }
+        },
+        {
+          "id": "edge_externo_direccion_externo_fecha",
+          "source": "externo_direccion",
+          "target": "externo_fecha",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "externo_fecha",
+            "target_message_key": "proceso_traslado_externo_fecha"
+          }
+        },
+        {
+          "id": "edge_externo_fecha_externo_fin",
+          "source": "externo_fecha",
+          "target": "externo_fin",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "externo_fin",
+            "target_message_key": "proceso_traslado_externo_recibido"
+          }
+        }
+      ],
+      "viewport": {
+        "x": 360,
+        "y": 40,
+        "zoom": 0.6
+      }
+    },
+    "create_at": {
+      "$date": "2026-12-15T12:00:00.000Z"
+    },
+    "create_by": null,
+    "update_at": null,
+    "update_by": null,
+    "delete_at": null
+  },
+  {
+    "key": "proceso_venta",
+    "name": "Venta",
+    "description": "Muestra los planes y recoge el plan, el nombre y la dirección.",
+    "active": false,
+    "product_id": null,
+    "entry_message_key": "listado_planes",
+    "regex_key": "\\bcontratar\\b|(adquirir|comprar|instalar).{0,25}(internet|plan|servicio|television)|(nuevo\\s+servicio|servicio\\s+nuevo)|quiero\\s+(tener\\s+|poner\\s+)?internet|\\bcobertura\\b",
+    "graph": {
+      "nodes": [
+        {
+          "id": "planes",
+          "type": "automessage",
+          "position": {
+            "x": 0,
+            "y": 0
+          },
+          "data": {
+            "message_key": "listado_planes",
+            "label": "Listado de planes",
+            "icon": "wifi",
+            "content_preview": null,
+            "ends_flow": false,
+            "input_key": "plan",
+            "expects_user_input": true
+          }
+        },
+        {
+          "id": "plan_valido",
+          "type": "condition",
+          "position": {
+            "x": 40,
+            "y": 180
+          },
+          "data": {
+            "condition_type": "plan_number_1_10",
+            "label": "¿Plan del 1 al 10?",
+            "input_key": "plan",
+            "expects_user_input": false
+          }
+        },
+        {
+          "id": "plan_error",
+          "type": "automessage",
+          "position": {
+            "x": -340,
+            "y": 200
+          },
+          "data": {
+            "message_key": "error_numero_plan",
+            "label": "Error número de plan",
+            "icon": "alert-triangle",
+            "content_preview": null,
+            "ends_flow": false,
+            "input_key": "plan",
+            "expects_user_input": true
+          }
+        },
+        {
+          "id": "venta_nombre",
+          "type": "automessage",
+          "position": {
+            "x": 0,
+            "y": 360
+          },
+          "data": {
+            "message_key": "proceso_venta_nombre",
+            "label": "Nombre completo",
+            "icon": "user",
+            "content_preview": null,
+            "ends_flow": false,
+            "input_key": "nombre",
+            "expects_user_input": true
+          }
+        },
+        {
+          "id": "venta_direccion",
+          "type": "automessage",
+          "position": {
+            "x": 0,
+            "y": 540
+          },
+          "data": {
+            "message_key": "proceso_venta_direccion",
+            "label": "Dirección de instalación",
+            "icon": "map-pin",
+            "content_preview": null,
+            "ends_flow": false,
+            "input_key": "direccion",
+            "expects_user_input": true
+          }
+        },
+        {
+          "id": "venta_fin",
+          "type": "automessage",
+          "position": {
+            "x": 0,
+            "y": 720
+          },
+          "data": {
+            "message_key": "proceso_venta_recibida",
+            "label": "Venta recibida",
+            "icon": "user-check",
+            "content_preview": null,
+            "ends_flow": true,
+            "expects_user_input": false
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "edge_planes_plan_valido",
+          "source": "planes",
+          "target": "plan_valido",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "plan_valido",
+            "target_message_key": "proceso_venta_nombre"
+          }
+        },
+        {
+          "id": "edge_plan_valido_venta_nombre_si",
+          "source": "plan_valido",
+          "target": "venta_nombre",
+          "type": "smoothstep",
+          "label": "Sí",
+          "data": {
+            "action_id": null,
+            "target_node_id": "venta_nombre",
+            "target_message_key": "proceso_venta_nombre"
+          },
+          "sourceHandle": "si"
+        },
+        {
+          "id": "edge_plan_valido_plan_error_no",
+          "source": "plan_valido",
+          "target": "plan_error",
+          "type": "smoothstep",
+          "label": "No",
+          "data": {
+            "action_id": null,
+            "target_node_id": "plan_error",
+            "target_message_key": "error_numero_plan"
+          },
+          "sourceHandle": "no"
+        },
+        {
+          "id": "edge_plan_error_plan_valido",
+          "source": "plan_error",
+          "target": "plan_valido",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "plan_valido",
+            "target_message_key": "proceso_venta_nombre"
+          }
+        },
+        {
+          "id": "edge_venta_nombre_venta_direccion",
+          "source": "venta_nombre",
+          "target": "venta_direccion",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "venta_direccion",
+            "target_message_key": "proceso_venta_direccion"
+          }
+        },
+        {
+          "id": "edge_venta_direccion_venta_fin",
+          "source": "venta_direccion",
+          "target": "venta_fin",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "venta_fin",
+            "target_message_key": "proceso_venta_recibida"
+          }
+        }
+      ],
+      "viewport": {
+        "x": 360,
+        "y": 40,
+        "zoom": 0.6
+      }
+    },
+    "create_at": {
+      "$date": "2026-12-15T12:00:00.000Z"
+    },
+    "create_by": null,
+    "update_at": null,
+    "update_by": null,
+    "delete_at": null
+  },
+  {
+    "key": "proceso_soporte",
+    "name": "Soporte",
+    "description": "Valida la cédula, clasifica la falla (1 a 4) y pide el detalle.",
+    "active": false,
+    "product_id": null,
+    "entry_message_key": "proceso_pedir_cedula",
+    "regex_key": "\\bsoporte\\b|no\\s+(tengo|hay|funciona|sirve|carga|llega).{0,25}(internet|servicio|senal|wifi|television|tv)|(internet|servicio|senal|wifi|television|tv).{0,25}(lent[oa]|caid[oa]|intermitente|falla|no\\s+(funciona|sirve|carga|prende|llega))|sin\\s+(internet|servicio|senal|wifi|television|tv)|se\\s+(cayo|fue).{0,15}(internet|servicio|senal|wifi|television|tv)|(falla|dano|problema).{0,25}(internet|servicio|senal|wifi|television|tv)",
+    "graph": {
+      "nodes": [
+        {
+          "id": "pedir_cedula",
+          "type": "automessage",
+          "position": {
+            "x": 0,
+            "y": 0
+          },
+          "data": {
+            "message_key": "proceso_pedir_cedula",
+            "label": "Pedir cédula",
+            "icon": "id-card",
+            "content_preview": null,
+            "ends_flow": false,
+            "input_key": "cedula",
+            "expects_user_input": true
+          }
+        },
+        {
+          "id": "cedula_formato",
+          "type": "condition",
+          "position": {
+            "x": 40,
+            "y": 180
+          },
+          "data": {
+            "condition_type": "cedula_valida",
+            "label": "¿Es una cédula?",
+            "input_key": "cedula",
+            "expects_user_input": false
+          }
+        },
+        {
+          "id": "cedula_mal_escrita",
+          "type": "automessage",
+          "position": {
+            "x": -340,
+            "y": 200
+          },
+          "data": {
+            "message_key": "error_proceso_cedula_formato",
+            "label": "Cédula mal escrita",
+            "icon": "alert-triangle",
+            "content_preview": null,
+            "ends_flow": false,
+            "input_key": "cedula",
+            "expects_user_input": true
+          }
+        },
+        {
+          "id": "cedula_registrada",
+          "type": "condition",
+          "position": {
+            "x": 40,
+            "y": 360
+          },
+          "data": {
+            "condition_type": "cedula_base_datos",
+            "label": "¿Está registrada?",
+            "input_key": "cedula",
+            "expects_user_input": false
+          }
+        },
+        {
+          "id": "cedula_no_registrada",
+          "type": "automessage",
+          "position": {
+            "x": -340,
+            "y": 400
+          },
+          "data": {
+            "message_key": "error_proceso_cedula_no_registrada",
+            "label": "Cédula no registrada",
+            "icon": "alert-triangle",
+            "content_preview": null,
+            "ends_flow": false,
+            "input_key": "cedula",
+            "expects_user_input": true
+          }
+        },
+        {
+          "id": "pedir_asesor",
+          "type": "button",
+          "position": {
+            "x": -340,
+            "y": 600
+          },
+          "data": {
+            "action_id": "proceso_asesor_button",
+            "title": "Hablar con asesor",
+            "label": "Hablar con asesor"
+          }
+        },
+        {
+          "id": "pasa_a_asesor",
+          "type": "automessage",
+          "position": {
+            "x": -340,
+            "y": 700
+          },
+          "data": {
+            "message_key": "proceso_pasa_a_asesor",
+            "label": "Pasa a un asesor",
+            "icon": "user",
+            "content_preview": null,
+            "ends_flow": true,
+            "expects_user_input": false
+          }
+        },
+        {
+          "id": "tipo_falla",
+          "type": "automessage",
+          "position": {
+            "x": 40,
+            "y": 560
+          },
+          "data": {
+            "message_key": "proceso_soporte_tipo",
+            "label": "Tipo de falla",
+            "icon": "wrench",
+            "content_preview": null,
+            "ends_flow": false,
+            "input_key": "tipo_falla",
+            "expects_user_input": true
+          }
+        },
+        {
+          "id": "falla_valida",
+          "type": "condition",
+          "position": {
+            "x": 80,
+            "y": 740
+          },
+          "data": {
+            "condition_type": "numero_rango",
+            "min": 1,
+            "max": 4,
+            "label": "¿Número del 1 al 4?",
+            "input_key": "tipo_falla",
+            "expects_user_input": false
+          }
+        },
+        {
+          "id": "falla_error",
+          "type": "automessage",
+          "position": {
+            "x": 440,
+            "y": 760
+          },
+          "data": {
+            "message_key": "error_proceso_opcion",
+            "label": "Opción no válida",
+            "icon": "alert-triangle",
+            "content_preview": null,
+            "ends_flow": false,
+            "input_key": "tipo_falla",
+            "expects_user_input": true
+          }
+        },
+        {
+          "id": "detalle_falla",
+          "type": "automessage",
+          "position": {
+            "x": 40,
+            "y": 920
+          },
+          "data": {
+            "message_key": "proceso_soporte_detalle",
+            "label": "Detalle de la falla",
+            "icon": "message-square",
+            "content_preview": null,
+            "ends_flow": false,
+            "input_key": "detalle_falla",
+            "expects_user_input": true
+          }
+        },
+        {
+          "id": "soporte_fin",
+          "type": "automessage",
+          "position": {
+            "x": 40,
+            "y": 1100
+          },
+          "data": {
+            "message_key": "proceso_soporte_recibido",
+            "label": "Soporte recibido",
+            "icon": "user-check",
+            "content_preview": null,
+            "ends_flow": true,
+            "expects_user_input": false
+          }
+        }
+      ],
+      "edges": [
+        {
+          "id": "edge_pedir_cedula_cedula_formato",
+          "source": "pedir_cedula",
+          "target": "cedula_formato",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "cedula_formato",
+            "target_message_key": "proceso_soporte_tipo"
+          }
+        },
+        {
+          "id": "edge_cedula_formato_cedula_registrada_si",
+          "source": "cedula_formato",
+          "target": "cedula_registrada",
+          "type": "smoothstep",
+          "label": "Sí",
+          "data": {
+            "action_id": null,
+            "target_node_id": "cedula_registrada",
+            "target_message_key": "proceso_soporte_tipo"
+          },
+          "sourceHandle": "si"
+        },
+        {
+          "id": "edge_cedula_formato_cedula_mal_escrita_no",
+          "source": "cedula_formato",
+          "target": "cedula_mal_escrita",
+          "type": "smoothstep",
+          "label": "No",
+          "data": {
+            "action_id": null,
+            "target_node_id": "cedula_mal_escrita",
+            "target_message_key": "error_proceso_cedula_formato"
+          },
+          "sourceHandle": "no"
+        },
+        {
+          "id": "edge_cedula_mal_escrita_cedula_formato",
+          "source": "cedula_mal_escrita",
+          "target": "cedula_formato",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "cedula_formato",
+            "target_message_key": "proceso_soporte_tipo"
+          }
+        },
+        {
+          "id": "edge_cedula_registrada_tipo_falla_si",
+          "source": "cedula_registrada",
+          "target": "tipo_falla",
+          "type": "smoothstep",
+          "label": "Sí",
+          "data": {
+            "action_id": null,
+            "target_node_id": "tipo_falla",
+            "target_message_key": "proceso_soporte_tipo"
+          },
+          "sourceHandle": "si"
+        },
+        {
+          "id": "edge_cedula_registrada_cedula_no_registrada_no",
+          "source": "cedula_registrada",
+          "target": "cedula_no_registrada",
+          "type": "smoothstep",
+          "label": "No",
+          "data": {
+            "action_id": null,
+            "target_node_id": "cedula_no_registrada",
+            "target_message_key": "error_proceso_cedula_no_registrada"
+          },
+          "sourceHandle": "no"
+        },
+        {
+          "id": "edge_cedula_no_registrada_cedula_formato",
+          "source": "cedula_no_registrada",
+          "target": "cedula_formato",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "cedula_formato",
+            "target_message_key": "proceso_soporte_tipo"
+          }
+        },
+        {
+          "id": "edge_cedula_no_registrada_pedir_asesor",
+          "source": "cedula_no_registrada",
+          "target": "pedir_asesor",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "pedir_asesor",
+            "target_message_key": "proceso_pasa_a_asesor"
+          }
+        },
+        {
+          "id": "edge_pedir_asesor_pasa_a_asesor",
+          "source": "pedir_asesor",
+          "target": "pasa_a_asesor",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "pasa_a_asesor",
+            "target_message_key": "proceso_pasa_a_asesor"
+          }
+        },
+        {
+          "id": "edge_tipo_falla_falla_valida",
+          "source": "tipo_falla",
+          "target": "falla_valida",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "falla_valida",
+            "target_message_key": "proceso_soporte_detalle"
+          }
+        },
+        {
+          "id": "edge_falla_valida_detalle_falla_si",
+          "source": "falla_valida",
+          "target": "detalle_falla",
+          "type": "smoothstep",
+          "label": "Sí",
+          "data": {
+            "action_id": null,
+            "target_node_id": "detalle_falla",
+            "target_message_key": "proceso_soporte_detalle"
+          },
+          "sourceHandle": "si"
+        },
+        {
+          "id": "edge_falla_valida_falla_error_no",
+          "source": "falla_valida",
+          "target": "falla_error",
+          "type": "smoothstep",
+          "label": "No",
+          "data": {
+            "action_id": null,
+            "target_node_id": "falla_error",
+            "target_message_key": "error_proceso_opcion"
+          },
+          "sourceHandle": "no"
+        },
+        {
+          "id": "edge_falla_error_falla_valida",
+          "source": "falla_error",
+          "target": "falla_valida",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "falla_valida",
+            "target_message_key": "proceso_soporte_detalle"
+          }
+        },
+        {
+          "id": "edge_detalle_falla_soporte_fin",
+          "source": "detalle_falla",
+          "target": "soporte_fin",
+          "type": "smoothstep",
+          "label": null,
+          "data": {
+            "action_id": null,
+            "target_node_id": "soporte_fin",
+            "target_message_key": "proceso_soporte_recibido"
+          }
+        }
+      ],
+      "viewport": {
+        "x": 360,
+        "y": 40,
+        "zoom": 0.6
+      }
+    },
+    "create_at": {
+      "$date": "2026-12-15T12:00:00.000Z"
+    },
+    "create_by": null,
+    "update_at": null,
+    "update_by": null,
+    "delete_at": null
+  }
+]

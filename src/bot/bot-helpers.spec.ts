@@ -16,7 +16,7 @@ describe('validación de cédula del bot', () => {
     expect(evaluateCondition('cedula_valida', content)).toBe(false);
   });
 
-  it('usa la copia del mensaje que tiene la condición cuando está repetido en el grafo', () => {
+  it('usa la copia del mensaje que tiene la condición cuando está repetido en el grafo', async () => {
     const graph = {
       nodes: [
         { id: 'pedir_copia', type: 'automessage', position: { x: 0, y: 0 }, data: { message_key: 'solicitar_cedula' } },
@@ -32,7 +32,7 @@ describe('validación de cédula del bot', () => {
         { id: 'e3', source: 'cond', target: 'error', sourceHandle: 'no' },
       ],
     };
-    expect(resolveTransition(graph as never, 'solicitar_cedula', 'CC 1.234.567', null)).toMatchObject({ target_message_key: 'solicitar_falla', passed: true });
-    expect(resolveTransition(graph as never, 'solicitar_cedula', 'no sé', null)).toMatchObject({ target_message_key: 'error_cedula', passed: false });
+    expect(await resolveTransition(graph as never, 'solicitar_cedula', 'CC 1.234.567', null)).toMatchObject({ target_message_key: 'solicitar_falla', passed: true });
+    expect(await resolveTransition(graph as never, 'solicitar_cedula', 'no sé', null)).toMatchObject({ target_message_key: 'error_cedula', passed: false });
   });
 });
