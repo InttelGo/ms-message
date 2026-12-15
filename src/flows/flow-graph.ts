@@ -326,6 +326,14 @@ export function buttonsOf(graph: FlowGraph, automessageNodeId: string): FlowButt
     .filter((button) => button.action_id && button.title);
 }
 
+/** Botón del grafo con ese identificador que no lleva a ningún mensaje: abre otro flujo según su título. */
+export function looseButton(graph: FlowGraph, actionId: string): string | null {
+  const buttons = indexOf(graph).graph.nodes.filter((node) => nodeType(node) === NODE_TYPES.BUTTON && buttonActionId(node) === actionId);
+  // Con que una copia del botón esté conectada, manda la flecha.
+  if (buttons.length === 0 || buttons.some((node) => automessageKeyFrom(graph, node.id))) return null;
+  return buttonTitle(buttons[0]) || null;
+}
+
 export interface ConditionRule {
   node_id: string;
   condition_type: string | null;

@@ -106,6 +106,8 @@ Auditoría: `create_at`, `create_by`, `update_at`, `update_by`, `delete_at` (baj
 
 **Grafo del flujo.** Es el JSON de React Flow (`@xyflow/react`): las claves estructurales son las de la librería (`id`, `type`, `position`, `source`, `target`, `sourceHandle`, `targetHandle`…) y lo que va en `data` en snake_case: `message_key`, `ends_flow`, `expects_user_input`, `input_key`, `content_preview` (automessage); `action_id`, `title`, `label` (button); `condition_type` (condition). Al guardar se aceptan las claves antiguas en camelCase (`messageKey`, `actionId`, `conditionType`…) y se convierten.
 
+**Botón sin flecha.** Abre, en horario de atención, el flujo activo de ese número cuyo `regex_key` coincide con el título del botón (botón "Soporte" → `proceso_soporte`). Si el botón tiene flecha, manda la flecha.
+
 **Condiciones** (`data.condition_type`; salidas `si` / `no`, que pueden llevar a un mensaje o a otra condición):
 
 | Tipo | Cumple si el cliente escribe | Variables que deja |

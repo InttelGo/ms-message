@@ -599,6 +599,36 @@ describe('ms-message (e2e)', () => {
     expect(await replies('wamid.in.sop.6', '9')).toEqual([{ key: 'error_proceso_opcion', content: expect.stringContaining('número del 1 al 4') }]);
     expect(await keys('wamid.in.sop.7', '2')).toEqual(['proceso_soporte_detalle']);
     expect(await replies('wamid.in.sop.8', 'Desde ayer, luz roja')).toEqual([{ key: 'proceso_soporte_recibido', content: expect.stringContaining('Desde ayer, luz roja') }]);
+
+    // Botón "Soporte" del menú sin flecha: abre el flujo por su título, aunque el producto tenga el menú como flujo propio.
+    const flows = mongo.db(DATABASE).collection('conversation_flows');
+    const products = mongo.db(DATABASE).collection('products');
+    const menu = await flows.findOne({ key: 'flujo_principal' });
+    const main = await products.findOne({ is_default: true });
+    const support = menu!.graph.nodes.find((node: any) => node.data.action_id === 'soporte');
+    const tap = async (id: string, action: string, title: string) => {
+      const read = async () => ((await mongo.db(DATABASE).collection('conversation').findOne({ phone: WA_ID }))?.messages ?? []).filter((item: any) => !item.sender?.is_client);
+      const before = (await read()).length;
+      await inbound(id, title, { type: 'interactive', text: undefined, interactive: { type: 'button_reply', button_reply: { id: action, title } } }).expect(200);
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      return (await read()).slice(before).map((item: any) => item.bot_key);
+    };
+    await products.updateOne({ _id: main!._id }, { $set: { flow_key: 'flujo_principal' } });
+    // Con flecha manda la flecha.
+    await mongo.db(DATABASE).collection('flow_user_states').deleteMany({ user_id: WA_ID });
+    expect(await keys('wamid.in.sop.9', 'hola')).toEqual(['menu_principal']);
+    expect(await tap('wamid.in.sop.10', 'soporte', 'Soporte')).not.toContain('proceso_pedir_cedula');
+    await flows.updateOne({ key: 'flujo_principal' }, { $set: { 'graph.edges': menu!.graph.edges.filter((edge: any) => edge.source !== support.id) } });
+    await mongo.db(DATABASE).collection('flow_user_states').deleteMany({ user_id: WA_ID });
+    expect(await keys('wamid.in.sop.11', 'hola')).toEqual(['menu_principal']);
+    expect(await tap('wamid.in.sop.12', 'soporte', 'Soporte')).toEqual(['proceso_pedir_cedula']);
+    expect(await keys('wamid.in.sop.13', '1000000015')).toEqual(['proceso_soporte_tipo']);
+    // Vuelve a tocar el menú de arriba a mitad del proceso: empieza de nuevo.
+    expect(await tap('wamid.in.sop.14', 'soporte', 'Soporte')).toEqual(['proceso_pedir_cedula']);
+    // Un botón que no es de ningún flujo (plantilla de campaña) no abre nada.
+    expect(await tap('wamid.in.sop.15', 'otro_boton', 'Soporte')).not.toContain('proceso_pedir_cedula');
+    await flows.updateOne({ key: 'flujo_principal' }, { $set: { 'graph.edges': menu!.graph.edges } });
+    await products.updateOne({ _id: main!._id }, { $set: { flow_key: main!.flow_key ?? null } });
     await http().put(`/api/v1/message/flows/${flow.id}/active`).set('X-User-Id', '7').send({ active: false }).expect(200);
   });
 

@@ -14,6 +14,8 @@ import {
   buttonsOf,
   conditionAfter,
   conditionRule,
+  looseButton,
+  buttonActionId,
   edgesFrom,
   findAutomessageNode,
   nodeMessageKey,
@@ -155,6 +157,13 @@ export class BotService {
     const recovery = flow?.graph && lastNode && lastBotKey?.startsWith('error_') ? autoContinueChain(flow.graph, lastNode)[0] ?? null : null;
     const current = nodeMessageKey(recovery ?? undefined) || lastBotKey || flow?.entry_message_key || '';
     const currentNodeId = recovery?.id ?? (state?.current_node_id ? lastNode?.id : null) ?? null;
+
+    // Un botón sin flecha abre otro flujo. Va antes que el paso en curso: el cliente puede tocar el menú de más arriba
+    // mientras se le pide la cédula, y el título del botón no es una cédula mal escrita.
+    if (action_id && open) {
+      const target = await this.flowOfButton(action_id, flow, product);
+      if (target) return this.start(target, conversation, history);
+    }
 
     // Primero se sigue el paso en curso (el problema de soporte no debe reabrir el menú).
     if (flow?.graph && inFlow && (lastBotKey || action_id)) {
@@ -407,6 +416,18 @@ export class BotService {
       actions: buttons.length ? buttons.map((button) => ({ type: 'reply', ...button })) : null,
     };
     await this.conversations.recordOutbound(conversation._id, message, 'bot');
+  }
+
+  /**
+   * Flujo que abre un botón sin flecha de salida: el activo en ese número cuyas palabras clave coinciden con el título.
+   * El botón se busca primero en el flujo del cliente. Los de plantillas de campañas no están en ningún flujo y no abren nada.
+   */
+  private async flowOfButton(actionId: string, current: FlowDoc | null, product: ProductDoc): Promise<FlowDoc | null> {
+    const flows = await this.flows.activeFlows(product._id);
+    const owner = [...(current ? [current] : []), ...flows].find((flow) => flow.graph?.nodes.some((node) => buttonActionId(node) === actionId));
+    const title = owner ? looseButton(owner.graph, actionId) : null;
+    if (!owner || !title) return null;
+    return flows.find((flow) => flow.graph && flow.key !== owner.key && matchesRegexKey(title, flow.regex_key)) ?? null;
   }
 
   private async flowFor(state: FlowUserStateDoc | null, product: ProductDoc): Promise<FlowDoc | null> {
