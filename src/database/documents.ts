@@ -142,8 +142,8 @@ export interface FlowDoc extends Audit {
   active: boolean;
   entry_message_key: string;
   regex_key: string;
-  /** Producto donde corre; null (o sin el campo, en los viejos): todos. */
-  product_id?: ObjectId | null;
+  /** Productos donde corre; vacío (o sin el campo): todos. */
+  product_ids?: ObjectId[] | null;
   graph: FlowGraph;
 }
 

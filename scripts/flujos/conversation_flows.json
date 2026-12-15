@@ -4,7 +4,7 @@
     "name": "Traslado",
     "description": "Valida la cédula, pregunta si es interno o externo y recoge los datos.",
     "active": false,
-    "product_id": null,
+    "product_ids": [],
     "entry_message_key": "proceso_pedir_cedula",
     "regex_key": "^(?!.*(extern|mudanza|trasteo|mudar)).*(traslad|(mover|reubicar|correr|cambiar de (lugar|sitio)).{0,30}(modem|router|punto|cable))",
     "graph": {
@@ -459,7 +459,7 @@
     "name": "Traslado externo",
     "description": "Valida la cédula y pide la dirección nueva y la fecha.",
     "active": false,
-    "product_id": null,
+    "product_ids": [],
     "entry_message_key": "proceso_pedir_cedula",
     "regex_key": "traslad.{0,40}extern|mudanza|trasteo|\\bme\\s+(voy\\s+a\\s+)?mud|cambi\\w*.{0,20}(direccion|casa|domicilio|vivienda)",
     "graph": {
@@ -780,7 +780,7 @@
     "name": "Venta",
     "description": "Muestra los planes y recoge el plan, el nombre y la dirección.",
     "active": false,
-    "product_id": null,
+    "product_ids": [],
     "entry_message_key": "listado_planes",
     "regex_key": "\\bcontratar\\b|(adquirir|comprar|instalar).{0,25}(internet|plan|servicio|television)|(nuevo\\s+servicio|servicio\\s+nuevo)|quiero\\s+(tener\\s+|poner\\s+)?internet|\\bcobertura\\b",
     "graph": {
@@ -979,7 +979,7 @@
     "name": "Soporte",
     "description": "Valida la cédula, clasifica la falla (1 a 4) y pide el detalle.",
     "active": false,
-    "product_id": null,
+    "product_ids": [],
     "entry_message_key": "proceso_pedir_cedula",
     "regex_key": "\\bsoporte\\b|no\\s+(tengo|hay|funciona|sirve|carga|llega).{0,25}(internet|servicio|senal|wifi|television|tv)|(internet|servicio|senal|wifi|television|tv).{0,25}(lent[oa]|caid[oa]|intermitente|falla|no\\s+(funciona|sirve|carga|prende|llega))|sin\\s+(internet|servicio|senal|wifi|television|tv)|se\\s+(cayo|fue).{0,15}(internet|servicio|senal|wifi|television|tv)|(falla|dano|problema).{0,25}(internet|servicio|senal|wifi|television|tv)",
     "graph": {

@@ -9,6 +9,7 @@ import ExcelJS from 'exceljs';
 import request from 'supertest';
 import { io as connect, Socket } from 'socket.io-client';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+import { MongoService } from '../src/database/mongo.service';
 
 jest.setTimeout(60000);
 
@@ -543,19 +544,29 @@ describe('ms-message (e2e)', () => {
     // Con producto: en la lista sale cuál y en los demás números no arranca.
     const other = new ObjectId();
     await db.collection('products').insertOne({ _id: other, key: 'otro', name: 'Otro', phone_number_id: '999', bot_enabled: true, is_default: false, active: true, create_at: new Date(), delete_at: null });
-    await http().put('/api/v1/message/flows/key/cedulas').set(actor).send({ ...body, product_id: String(new ObjectId()) }).expect(404);
-    await http().put('/api/v1/message/flows/key/cedulas').set(actor).send({ ...body, product_id: String(other) }).expect(200);
+    await http().put('/api/v1/message/flows/key/cedulas').set(actor).send({ ...body, product_ids: [String(other), String(new ObjectId())] }).expect(404);
+    await http().put('/api/v1/message/flows/key/cedulas').set(actor).send({ ...body, product_ids: [String(other), String(other)] }).expect(200);
     // Sin el campo se conserva.
     await http().put('/api/v1/message/flows/key/cedulas').set(actor).send(body).expect(200);
-    const found = await http().post('/api/v1/message/flows/search').send({ filters: [{ column: 'product_id', operator: 'equals', value: String(other) }] }).expect(200);
+    const found = await http().post('/api/v1/message/flows/search').send({ filters: [{ column: 'product_ids', operator: 'equals', value: String(other) }] }).expect(200);
     expect(found.body.data.items).toHaveLength(1);
-    expect(found.body.data.items[0]).toMatchObject({ key: 'cedulas', product_id: String(other), product: { id: String(other), name: 'Otro' } });
+    expect(found.body.data.items[0]).toMatchObject({ key: 'cedulas', product_ids: [String(other)], products: [{ id: String(other), name: 'Otro' }] });
     const editor = await http().get('/api/v1/message/flows/key/cedulas/graph').expect(200);
-    expect(editor.body.data).toMatchObject({ product_id: String(other), active: true });
+    expect(editor.body.data).toMatchObject({ product_ids: [String(other)], active: true });
     await db.collection('flow_user_states').deleteMany({ user_id: WA_ID });
     expect(await keysAfter(() => inbound('wamid.in.ced.10', 'probar cedulas').expect(200))).toEqual([]);
+    // Los guardados con un solo producto pasan a la lista al arrancar.
+    await db.collection('conversation_flows').updateOne({ key: 'cedulas' }, { $set: { product_id: other }, $unset: { product_ids: '' } });
+    await app.get(MongoService).onModuleInit();
+    expect((await http().get('/api/v1/message/flows/key/cedulas').expect(200)).body.data).toMatchObject({ product_ids: [String(other)] });
+    expect(await db.collection('conversation_flows').countDocuments({ product_id: { $exists: true } })).toBe(0);
+    // En los dos números.
+    const main = await db.collection('products').findOne({ is_default: true });
+    await http().put('/api/v1/message/flows/key/cedulas').set(actor).send({ ...body, product_ids: [String(other), String(main!._id)] }).expect(200);
+    expect(await keysAfter(() => inbound('wamid.in.ced.12', 'probar cedulas').expect(200))).toEqual(['menu_cedulas']);
+    await db.collection('flow_user_states').deleteMany({ user_id: WA_ID });
     // De vuelta a todos los números.
-    await http().put('/api/v1/message/flows/key/cedulas').set(actor).send({ ...body, product_id: null }).expect(200);
+    await http().put('/api/v1/message/flows/key/cedulas').set(actor).send({ ...body, product_ids: [] }).expect(200);
     expect(await keysAfter(() => inbound('wamid.in.ced.11', 'probar cedulas').expect(200))).toEqual(['menu_cedulas']);
 
     await db.collection('products').deleteOne({ _id: other });

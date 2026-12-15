@@ -199,7 +199,7 @@ export const flowSchema: CollectionSchema = {
           minLength: 1,
           description: 'Expresión regular que inicia el flujo (ej. hola|buenos días)',
         },
-        product_id: { bsonType: ['objectId', 'null'], description: 'Producto donde corre el flujo; null: todos' },
+        product_ids: { bsonType: ['array', 'null'], items: { bsonType: 'objectId' }, description: 'Productos donde corre el flujo; vacío: todos' },
         graph: {
           bsonType: 'object',
           required: ['nodes', 'edges'],

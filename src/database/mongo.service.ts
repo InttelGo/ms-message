@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger, OnApplicationShutdown, OnModuleInit } from '@nestjs/common';
-import { Collection, Db, MongoClient } from 'mongodb';
+import { Collection, Db, MongoClient, Filter } from 'mongodb';
 import { APP_CONFIG, AppConfig } from '../config/env';
 import type {
   AreaDoc,
@@ -36,6 +36,7 @@ export class MongoService implements OnModuleInit, OnApplicationShutdown {
     for (const schema of ALL_SCHEMAS) {
       await this.apply(schema);
     }
+    await this.migrateFlowProducts();
     this.log.log(`MongoDB listo (${this.db.databaseName})`);
   }
 
@@ -84,6 +85,15 @@ export class MongoService implements OnModuleInit, OnApplicationShutdown {
   }
   get campaignStatusBuffer(): Collection<CampaignStatusBufferDoc> {
     return this.db.collection<CampaignStatusBufferDoc>(COLLECTIONS.campaign_status_buffer);
+  }
+
+  /** Los flujos guardaban un solo `product_id`; ahora es la lista `product_ids` (vacía: todos). */
+  private async migrateFlowProducts(): Promise<void> {
+    const { modifiedCount } = await this.flows.updateMany({ product_id: { $exists: true } } as Filter<FlowDoc>, [
+      { $set: { product_ids: { $ifNull: ['$product_ids', { $cond: [{ $eq: [{ $type: '$product_id' }, 'objectId'] }, ['$product_id'], []] }] } } },
+      { $unset: 'product_id' },
+    ]);
+    if (modifiedCount > 0) this.log.log(`Flujos con lista de productos: ${modifiedCount}`);
   }
 
   private async apply(schema: CollectionSchema): Promise<void> {

@@ -20,15 +20,15 @@ const COLUMNS = {
   active: { type: 'bool' as const },
   entry_message_key: { type: 'string' as const },
   regex_key: { type: 'string' as const },
-  product_id: { type: 'object_id' as const },
+  product_ids: { type: 'object_id' as const },
 };
-const PAGE = { sortable: ['id', 'key', 'name', 'active', 'entry_message_key', 'regex_key', 'product_id', 'create_at', 'update_at'], default_sort: 'name', default_order: 'asc' as const };
+const PAGE = { sortable: ['id', 'key', 'name', 'active', 'entry_message_key', 'regex_key', 'product_ids', 'create_at', 'update_at'], default_sort: 'name', default_order: 'asc' as const };
 const ALIVE: Filter<FlowDoc> = { delete_at: null };
 /** Flujos que pueden correr en ese número: los suyos y los que son para todos. */
-const runsIn = (productId: ObjectId): Filter<FlowDoc> => ({ $or: [{ product_id: productId }, { product_id: null }] });
+const runsIn = (productId: ObjectId): Filter<FlowDoc> => ({ $or: [{ product_ids: productId }, { product_ids: { $in: [null, []] } }] });
 
-/** Producto del flujo para la lista y el editor; null: todos. */
-type WithProduct<T> = T & { product: { id: ObjectId; key: string; name: string } | null };
+/** Productos del flujo para la lista; vacío: todos. */
+type WithProducts<T> = T & { products: { id: ObjectId; key: string; name: string }[] };
 
 export interface FlowSaveResult {
   flow: FlowDoc;
@@ -53,7 +53,7 @@ export class FlowsService {
     private readonly users: UserClient,
   ) {}
 
-  async list(query: PageQuery, filters?: SearchFilter[]): Promise<Page<WithProduct<FlowDoc>>> {
+  async list(query: PageQuery, filters?: SearchFilter[]): Promise<Page<WithProducts<FlowDoc>>> {
     const filter = { $and: [ALIVE, buildFilter(filters, COLUMNS)] } as Filter<FlowDoc>;
     const page = await paginate(this.mongo.flows, filter, query, PAGE);
     return { ...page, items: await this.attachProducts(await this.users.attach(page.items)) };
@@ -71,7 +71,7 @@ export class FlowsService {
     const keys = flow.graph.nodes.map((node) => node.data?.message_key).filter(Boolean);
     const messages = await this.mongo.autoMessages.find({ key: { $in: keys }, delete_at: null }).toArray();
     const preview = toReactFlow(flow.graph, new Map(messages.map((message) => [message.key, message])));
-    return { key: flow.key, name: flow.name, entry_message_key: flow.entry_message_key, regex_key: flow.regex_key, active: flow.active, product_id: flow.product_id ?? null, ...preview };
+    return { key: flow.key, name: flow.name, entry_message_key: flow.entry_message_key, regex_key: flow.regex_key, active: flow.active, product_ids: flow.product_ids ?? [], ...preview };
   }
 
   async create(body: CreateFlowDto, actorId: number): Promise<FlowSaveResult> {
@@ -79,7 +79,7 @@ export class FlowsService {
       throw new Conflict('Ya existe un flujo con esa key');
     }
     const prepared = await this.prepare(body);
-    const productId = await this.requireProduct(body.product_id);
+    const productIds = await this.requireProducts(body.product_ids);
     const now = new Date();
     const doc = {
       key: body.key,
@@ -88,7 +88,7 @@ export class FlowsService {
       active: body.active !== false,
       entry_message_key: body.entry_message_key.trim(),
       regex_key: body.regex_key.trim(),
-      product_id: productId,
+      product_ids: productIds,
       graph: prepared.graph,
       create_at: now,
       create_by: actorId,
@@ -119,8 +119,8 @@ export class FlowsService {
           active: body.active !== false,
           entry_message_key: body.entry_message_key.trim(),
           regex_key: body.regex_key.trim(),
-          // Sin el campo se conserva el producto que ya tenía.
-          ...(body.product_id !== undefined ? { product_id: await this.requireProduct(body.product_id) } : {}),
+          // Sin el campo se conservan los productos que ya tenía.
+          ...(body.product_ids !== undefined ? { product_ids: await this.requireProducts(body.product_ids) } : {}),
           graph: prepared.graph,
           update_at: new Date(),
           update_by: actorId,
@@ -158,7 +158,7 @@ export class FlowsService {
   /** Flujos activos de ese número: primero los propios del producto, después los de todos, y al final el principal. */
   async activeFlows(productId: ObjectId): Promise<FlowDoc[]> {
     const flows = await this.mongo.flows.find({ $and: [{ active: true, delete_at: null }, runsIn(productId)] }).toArray();
-    const order = (flow: FlowDoc) => (flow.product_id ? 0 : 2) + (flow.key === DEFAULT_FLOW_KEY ? 1 : 0);
+    const order = (flow: FlowDoc) => (flow.product_ids?.length ? 0 : 2) + (flow.key === DEFAULT_FLOW_KEY ? 1 : 0);
     return flows.sort((a, b) => order(a) - order(b));
   }
 
@@ -167,18 +167,19 @@ export class FlowsService {
     return this.mongo.flows.findOne({ $and: [{ key: key?.trim() || DEFAULT_FLOW_KEY, active: true, delete_at: null }, runsIn(productId)] });
   }
 
-  private async attachProducts<T extends FlowDoc>(flows: T[]): Promise<WithProduct<T>[]> {
-    const ids = flows.map((flow) => flow.product_id).filter((id): id is ObjectId => Boolean(id));
+  private async attachProducts<T extends FlowDoc>(flows: T[]): Promise<WithProducts<T>[]> {
+    const ids = flows.flatMap((flow) => flow.product_ids ?? []);
     const products = ids.length ? await this.mongo.products.find({ _id: { $in: ids } }, { projection: { key: 1, name: 1 } }).toArray() : [];
     const byId = new Map(products.map((product) => [product._id.toHexString(), { id: product._id, key: product.key, name: product.name }]));
-    return flows.map((flow) => ({ ...flow, product: (flow.product_id && byId.get(flow.product_id.toHexString())) || null }));
+    return flows.map((flow) => ({ ...flow, products: (flow.product_ids ?? []).flatMap((id) => byId.get(id.toHexString()) ?? []) }));
   }
 
-  private async requireProduct(value: string | null | undefined): Promise<ObjectId | null> {
-    if (!value?.trim()) return null;
-    const product = await this.mongo.products.findOne({ _id: toObjectId(value, 'product_id'), delete_at: null }, { projection: { _id: 1 } });
-    if (!product) throw new NotFound('El producto no existe');
-    return product._id;
+  private async requireProducts(values: string[] | null | undefined): Promise<ObjectId[]> {
+    const ids = [...new Set(values ?? [])].map((value) => toObjectId(value, 'product_ids'));
+    if (ids.length === 0) return [];
+    const found = await this.mongo.products.countDocuments({ _id: { $in: ids }, delete_at: null });
+    if (found !== ids.length) throw new NotFound('Uno de los productos del flujo ya no existe; quítalo y guarda de nuevo');
+    return ids;
   }
 
   private async prepare(body: FlowBodyDto): Promise<{ graph: FlowGraph; warnings: string[]; removed_edges: RemovedEdge[] }> {

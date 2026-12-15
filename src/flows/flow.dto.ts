@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { IsArray, IsBoolean, IsIn, IsNotEmpty, IsObject, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+import { IsArray, IsBoolean, IsIn, IsMongoId, IsNotEmpty, IsObject, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 import { FLOW_USER_STATUSES } from '../database/schemas';
 
 export class FlowBodyDto {
@@ -26,10 +26,11 @@ export class FlowBodyDto {
   @MaxLength(500)
   regex_key: string;
 
-  /** Producto (número de WhatsApp) donde corre el flujo; null: todos. */
+  /** Productos (números de WhatsApp) donde corre el flujo; vacío: todos. */
   @IsOptional()
-  @IsString()
-  product_id?: string | null;
+  @IsArray()
+  @IsMongoId({ each: true })
+  product_ids?: string[] | null;
 
   /** Grafo completo de React Flow: `{ nodes, edges, viewport }`. También se aceptan nodes/edges/viewport sueltos. */
   @IsOptional()
