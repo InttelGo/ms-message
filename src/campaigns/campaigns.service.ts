@@ -11,6 +11,7 @@ import type { CampaignStatus } from '../database/schemas';
 import { MongoService } from '../database/mongo.service';
 import { MetaClient } from '../integrations/meta.client';
 import { UserClient } from '../integrations/user.client';
+import { PaymentClient } from '../integrations/payment.client';
 import { ProductsService } from '../products/products.service';
 import { SERVER_EVENTS } from '../realtime/events';
 import { RealtimeService } from '../realtime/realtime.service';
@@ -87,6 +88,9 @@ export function variableValue(variable: CampaignVariableDoc, recipient: Pick<Cam
   if (variable.origin_type === 'service') value = pick((data as any).service, variable.origin_field);
   else if (variable.origin_type === 'client') value = pick((data as any).service?.client, variable.origin_field);
   else if (variable.origin_type === 'recipient') value = pick(data, variable.origin_field);
+  // Las llena PaymentClient.attach al armar los destinatarios (solo si la plantilla las usa).
+  else if (variable.origin_type === 'build') value = pick((data as any).build, variable.origin_field);
+  else if (variable.origin_type === 'transaction') value = pick((data as any).transaction, variable.origin_field);
   return value ?? variable.default_value ?? '-';
 }
 
@@ -137,6 +141,7 @@ export class CampaignsService {
     private readonly products: ProductsService,
     private readonly storage: MediaStorage,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly payments: PaymentClient,
   ) {}
 
   async list(query: PageQuery, filters?: SearchFilter[]): Promise<Page<CampaignDoc>> {
@@ -245,6 +250,8 @@ export class CampaignsService {
     const categories = await this.mongo.campaignCategories.find({ _id: { $in: current.category_ids }, delete_at: null }).toArray();
     const members = await this.audience.resolve(categories);
     if (members.length === 0) throw new BadRequest('Los servicios de las categorías no tienen teléfonos');
+    // Última factura y transacción de cada servicio, si la plantilla tiene variables de factura o transacción.
+    await this.payments.attach(members, await this.templates.variablesOf(template));
 
     const now = new Date();
     const operations: AnyBulkWriteOperation<CampaignRecipientDoc>[] = members.map((member) => ({
@@ -419,6 +426,7 @@ export class CampaignsService {
       if (!recipient) {
         const categories = await this.mongo.campaignCategories.find({ _id: { $in: campaign.category_ids }, delete_at: null }).toArray();
         recipient = await this.audience.sample(categories).catch(() => null);
+        if (recipient) await this.payments.attach([recipient], variables);
       }
     }
     const params = resolveParameters(variables, recipient ?? { data: {} }, null, template);

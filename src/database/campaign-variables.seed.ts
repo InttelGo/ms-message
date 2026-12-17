@@ -6,7 +6,7 @@
 export interface CampaignVariableSeed {
   name: string;
   /** Por defecto `service`. */
-  origin_type?: 'service' | 'request';
+  origin_type?: 'service' | 'request' | 'build' | 'transaction';
   origin_field: string;
   default_value: string | null;
   description: string;
@@ -27,6 +27,24 @@ export const CAMPAIGN_VARIABLES: CampaignVariableSeed[] = [
   { name: 'servicio_tipo', origin_field: 'type', default_value: null, description: 'Tipo de servicio' },
   { name: 'servicio_plan_megas', origin_field: 'plan.megas', default_value: null, description: 'Megas del plan' },
   { name: 'servicio_plan_tipo', origin_field: 'plan.type', default_value: null, description: 'Tipo de plan' },
+  // Última factura no anulada del servicio (ms-build). Valores ya con formato: "$50.000", "10/12/2026".
+  { name: 'factura_numero', origin_type: 'build', origin_field: 'id', default_value: null, description: 'Número de la última factura del servicio' },
+  { name: 'factura_numero_electronico', origin_type: 'build', origin_field: 'electronic_number', default_value: null, description: 'Número de la factura electrónica (si se emitió)' },
+  { name: 'factura_fecha', origin_type: 'build', origin_field: 'date', default_value: null, description: 'Fecha de la última factura (DD/MM/AAAA)' },
+  { name: 'factura_mes', origin_type: 'build', origin_field: 'month', default_value: null, description: 'Mes facturado, p. ej. "diciembre de 2026"' },
+  { name: 'factura_valor', origin_type: 'build', origin_field: 'value', default_value: null, description: 'Lo pagado por este servicio en la última factura ($50.000)' },
+  { name: 'factura_total', origin_type: 'build', origin_field: 'total', default_value: null, description: 'Total de la última factura, con los demás servicios que incluya' },
+  { name: 'factura_estado', origin_type: 'build', origin_field: 'status', default_value: null, description: 'Estado de la última factura' },
+  { name: 'factura_metodo_pago', origin_type: 'build', origin_field: 'method', default_value: null, description: 'Método de pago de la última factura' },
+  // Última transacción PSE del servicio en cualquier estado (ms-pse). Sin datos del pagador.
+  { name: 'transaccion_referencia', origin_type: 'transaction', origin_field: 'reference', default_value: null, description: 'Número de ticket de la última transacción' },
+  { name: 'transaccion_cus', origin_type: 'transaction', origin_field: 'cus', default_value: null, description: 'CUS (código de trazabilidad) del banco' },
+  { name: 'transaccion_estado', origin_type: 'transaction', origin_field: 'status', default_value: null, description: 'Estado: Pendiente, Aprobada, Rechazada, Fallida o Cancelada' },
+  { name: 'transaccion_valor', origin_type: 'transaction', origin_field: 'value', default_value: null, description: 'Total de la transacción ($50.000)' },
+  { name: 'transaccion_valor_servicio', origin_type: 'transaction', origin_field: 'service_value', default_value: null, description: 'Lo de este servicio en la transacción' },
+  { name: 'transaccion_banco', origin_type: 'transaction', origin_field: 'bank', default_value: null, description: 'Banco con que se pagó' },
+  { name: 'transaccion_fecha', origin_type: 'transaction', origin_field: 'date', default_value: null, description: 'Fecha de la transacción (DD/MM/AAAA)' },
+  { name: 'transaccion_factura', origin_type: 'transaction', origin_field: 'build_id', default_value: null, description: 'Número de la factura que generó la transacción' },
   // Las manda ms-verification al enviar el enlace (plantilla verificacion_identidad_v2): {{1}} y {{2}} del mensaje y el
   // botón URL. No sirven en campañas: el valor por defecto es solo el ejemplo que ve Meta al revisar la plantilla.
   {

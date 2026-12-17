@@ -16,6 +16,8 @@ services:
       MS_USER_URL: ${MS_USER_URL:-http://host.docker.internal:8005}
       MS_TICKET_URL: ${MS_TICKET_URL:-http://host.docker.internal:8031}
       MS_WORK_URL: ${MS_WORK_URL:-http://host.docker.internal:8032}
+      MS_BUILD_URL: ${MS_BUILD_URL:-http://host.docker.internal:8011}
+      MS_PSE_URL: ${MS_PSE_URL:-http://host.docker.internal:8012}
       META_GRAPH_URL: ${META_GRAPH_URL:-https://graph.facebook.com/v21.0}
       META_TOKEN: ${META_TOKEN:-}
       META_NUMBER_ID: ${META_NUMBER_ID:-}

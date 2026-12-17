@@ -96,7 +96,7 @@ export class VariablesService {
 
   private ensureOrigin(origin: string, field: string | null | undefined, fallback: string | null | undefined): void {
     if (origin === 'static' && !fallback) throw new BadRequest('Una variable estática necesita default_value');
-    if (origin !== 'static' && !field?.trim()) throw new BadRequest('origin_field es obligatorio para variables que salen del servicio, cliente, destinatario o de quien llama');
+    if (origin !== 'static' && !field?.trim()) throw new BadRequest('origin_field es obligatorio para variables que salen del servicio, cliente, destinatario, factura, transacción o de quien llama');
   }
 
   private async ensureUnique(name: string, exceptId?: string): Promise<void> {

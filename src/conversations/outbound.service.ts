@@ -8,6 +8,7 @@ import { renderPreview, renderTemplateText, TemplateParameters, templatePayload,
 import { templateImagePath } from '../campaigns/templates.service';
 import type { CampaignTemplateDoc, CampaignVariableDoc, MessageDoc, SentTemplate } from '../database/documents';
 import { ServiceClient } from '../integrations/service.client';
+import { PaymentClient } from '../integrations/payment.client';
 import type { MessageType } from '../database/schemas';
 import { MongoService } from '../database/mongo.service';
 import { MetaClient } from '../integrations/meta.client';
@@ -34,6 +35,7 @@ export class OutboundService {
     private readonly products: ProductsService,
     private readonly services: ServiceClient,
     private readonly storage: MediaStorage,
+    private readonly payments: PaymentClient,
   ) {}
 
   async send(id: string, body: SendMessageDto, actorId: number): Promise<{ conversation: ConversationSummary; message: MessageDoc }> {
@@ -122,7 +124,7 @@ export class OutboundService {
     const conversation = await this.conversations.summary(id);
     const template = await this.approvedTemplate(templateId);
     const variables = await this.variablesOf(template);
-    const params = resolveParameters(variables, { data: await this.recipientData(conversation) }, null, template);
+    const params = resolveParameters(variables, { data: await this.recipientData(conversation, variables) }, null, template);
     // Nombre de la variable de cada hueco (si las variables van por huecos), para rotular los campos.
     const slots = templateSlots(template);
     const aligned = slots.length > 0 && slots.length === variables.length;
@@ -168,8 +170,11 @@ export class OutboundService {
     return ids.map((value) => byId.get(value.toHexString())).filter((row): row is CampaignVariableDoc => Boolean(row));
   }
 
-  /** Datos del destinatario para las variables: el servicio de la conversación (si lo tiene) y su cliente. */
-  private async recipientData(conversation: ConversationSummary): Promise<Record<string, unknown>> {
+  /**
+   * Datos del destinatario para las variables: el servicio de la conversación (si lo tiene), su cliente y, si las
+   * variables lo piden, su última factura y transacción.
+   */
+  private async recipientData(conversation: ConversationSummary, variables: CampaignVariableDoc[]): Promise<Record<string, unknown>> {
     const data: Record<string, unknown> = { phone: conversation.phone, name: conversation.name ?? null };
     if (!conversation.service_id) return data;
     try {
@@ -181,6 +186,7 @@ export class OutboundService {
     } catch {
       // Sin ms-service las variables quedan con su valor por defecto.
     }
+    await this.payments.attach([{ service_id: conversation.service_id, data }], variables);
     return data;
   }
 
@@ -202,7 +208,8 @@ export class OutboundService {
     const template = await this.approvedTemplate(body.template_id);
     // Sin valores llegan los de las variables con los datos del cliente; los que manda el asesor mandan.
     const resolved = body.parameters && body.header_parameters !== undefined && body.button_parameters !== undefined ? null
-      : resolveParameters(await this.variablesOf(template), { data: await this.recipientData(conversation) }, null, template);
+      : await this.variablesOf(template).then(async (variables) =>
+          resolveParameters(variables, { data: await this.recipientData(conversation, variables) }, null, template));
     // Meta rechaza parámetros vacíos.
     const clean = (values: string[] | undefined) => (values ?? []).map((value) => (String(value ?? '').trim() ? String(value).trim() : '-'));
     const buttons: Record<number, string> = {};

@@ -242,7 +242,8 @@ export interface CampaignVariableDoc extends Audit {
   component: 'header' | 'body' | 'button';
   name: string;
   position: number;
-  origin_type: 'static' | 'service' | 'client' | 'recipient' | 'request';
+  /** build: última factura del servicio (ms-build); transaction: su última transacción (ms-pse). */
+  origin_type: 'static' | 'service' | 'client' | 'recipient' | 'request' | 'build' | 'transaction';
   origin_field: string | null;
   default_value: string | null;
   description: string | null;

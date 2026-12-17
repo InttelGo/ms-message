@@ -388,7 +388,7 @@ export const campaignTemplateSchema: CollectionSchema = {
 
 export const VARIABLE_COMPONENTS = ['header', 'body', 'button'] as const;
 /** `request`: el valor lo manda quien llama a POST /campaigns/templates/send (p. ej. el token de ms-verification). */
-export const VARIABLE_ORIGINS = ['static', 'service', 'client', 'recipient', 'request'] as const;
+export const VARIABLE_ORIGINS = ['static', 'service', 'client', 'recipient', 'request', 'build', 'transaction'] as const;
 
 export const campaignVariableSchema: CollectionSchema = {
   collection: COLLECTIONS.campaign_variables,
