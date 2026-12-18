@@ -31,6 +31,8 @@ interface LastTransaction {
   create_at: string | null;
   response_at: string | null;
   build_id: number | null;
+  payer_name?: string | null;
+  payer_identification?: string | null;
 }
 
 /** "$50.000"; vacío si no hay valor. */
@@ -91,6 +93,8 @@ export function transactionSnapshot(row: LastTransaction): Record<string, unknow
     date: instantDay(row.create_at),
     response_date: instantDay(row.response_at),
     build_id: row.build_id,
+    payer_name: row.payer_name ?? null,
+    payer_identification: row.payer_identification ?? null,
   };
 }
 

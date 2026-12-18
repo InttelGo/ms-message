@@ -45,6 +45,8 @@ export const CAMPAIGN_VARIABLES: CampaignVariableSeed[] = [
   { name: 'transaccion_banco', origin_type: 'transaction', origin_field: 'bank', default_value: null, description: 'Banco con que se pagó' },
   { name: 'transaccion_fecha', origin_type: 'transaction', origin_field: 'date', default_value: null, description: 'Fecha de la transacción (DD/MM/AAAA)' },
   { name: 'transaccion_factura', origin_type: 'transaction', origin_field: 'build_id', default_value: null, description: 'Número de la factura que generó la transacción' },
+  { name: 'transaccion_pagador', origin_type: 'transaction', origin_field: 'payer_name', default_value: null, description: 'Nombre de quien realizó la última transacción' },
+  { name: 'transaccion_pagador_documento', origin_type: 'transaction', origin_field: 'payer_identification', default_value: null, description: 'Documento de quien realizó la última transacción' },
   // Las manda ms-pse con el comprobante de un pago PSE (plantilla comprobante_pago), por nombre (values).
   { name: 'comprobante_nombre', origin_type: 'request', origin_field: 'payer_name', default_value: 'Ana María Pérez', description: 'Nombre de quien realizó la transacción PSE (lo envía ms-pse)' },
   { name: 'comprobante_identificacion', origin_type: 'request', origin_field: 'identification', default_value: 'CC 1001234567', description: 'Documento de quien realizó la transacción PSE' },
