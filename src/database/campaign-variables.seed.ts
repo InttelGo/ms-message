@@ -45,6 +45,24 @@ export const CAMPAIGN_VARIABLES: CampaignVariableSeed[] = [
   { name: 'transaccion_banco', origin_type: 'transaction', origin_field: 'bank', default_value: null, description: 'Banco con que se pagó' },
   { name: 'transaccion_fecha', origin_type: 'transaction', origin_field: 'date', default_value: null, description: 'Fecha de la transacción (DD/MM/AAAA)' },
   { name: 'transaccion_factura', origin_type: 'transaction', origin_field: 'build_id', default_value: null, description: 'Número de la factura que generó la transacción' },
+  // Las manda ms-pse con el comprobante de un pago PSE (plantilla comprobante_pago), por nombre (values).
+  { name: 'comprobante_nombre', origin_type: 'request', origin_field: 'payer_name', default_value: 'Ana María Pérez', description: 'Nombre de quien realizó la transacción PSE (lo envía ms-pse)' },
+  { name: 'comprobante_identificacion', origin_type: 'request', origin_field: 'identification', default_value: 'CC 1001234567', description: 'Documento de quien realizó la transacción PSE' },
+  { name: 'comprobante_estado', origin_type: 'request', origin_field: 'status', default_value: 'Aprobada', description: 'Estado de la transacción: Aprobada o Rechazada' },
+  { name: 'comprobante_valor', origin_type: 'request', origin_field: 'value', default_value: '$50.000', description: 'Valor de la transacción' },
+  { name: 'comprobante_cus', origin_type: 'request', origin_field: 'cus', default_value: '123456789', description: 'CUS del banco (o el ticket si no hay CUS)' },
+  { name: 'comprobante_referencia', origin_type: 'request', origin_field: 'reference', default_value: '1797612892556', description: 'Número de ticket de la transacción' },
+  { name: 'comprobante_banco', origin_type: 'request', origin_field: 'bank', default_value: 'Bancolombia', description: 'Banco con que se pagó' },
+  { name: 'comprobante_fecha', origin_type: 'request', origin_field: 'date', default_value: '18/12/2026 10:30 AM', description: 'Fecha y hora del pago' },
+  // Las manda ms-pse con el comprobante de un pago de factura por ComboPay (plantilla comprobante_pago_combopay).
+  { name: 'combopay_nombre', origin_type: 'request', origin_field: 'payer_name', default_value: 'Ana María Pérez', description: 'Nombre de quien pagó por ComboPay (lo envía ms-pse)' },
+  { name: 'combopay_identificacion', origin_type: 'request', origin_field: 'identification', default_value: 'CC 1001234567', description: 'Documento de quien pagó por ComboPay' },
+  { name: 'combopay_valor', origin_type: 'request', origin_field: 'value', default_value: '$50.000', description: 'Valor pagado por ComboPay' },
+  { name: 'combopay_cus', origin_type: 'request', origin_field: 'cus', default_value: '123456789', description: 'CUS del pago en ComboPay' },
+  { name: 'combopay_factura', origin_type: 'request', origin_field: 'invoice_number', default_value: '2026DEC-16-123456-900', description: 'Número de la factura de ComboPay que se pagó' },
+  { name: 'combopay_factura_sistema', origin_type: 'request', origin_field: 'build_ids', default_value: '#1520', description: 'Factura(s) creadas en el sistema con el pago, p. ej. "#1520, #1521"' },
+  { name: 'combopay_medio', origin_type: 'request', origin_field: 'payment_method', default_value: 'PSE', description: 'Medio con que se pagó en ComboPay (PSE, Nequi, tarjeta...)' },
+  { name: 'combopay_fecha', origin_type: 'request', origin_field: 'date', default_value: '18/12/2026 10:30 AM', description: 'Fecha y hora del pago' },
   // Las manda ms-verification al enviar el enlace (plantilla verificacion_identidad_v2): {{1}} y {{2}} del mensaje y el
   // botón URL. No sirven en campañas: el valor por defecto es solo el ejemplo que ve Meta al revisar la plantilla.
   {

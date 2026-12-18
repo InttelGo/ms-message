@@ -91,6 +91,8 @@ export function variableValue(variable: CampaignVariableDoc, recipient: Pick<Cam
   // Las llena PaymentClient.attach al armar los destinatarios (solo si la plantilla las usa).
   else if (variable.origin_type === 'build') value = pick((data as any).build, variable.origin_field);
   else if (variable.origin_type === 'transaction') value = pick((data as any).transaction, variable.origin_field);
+  // Las envía otro sistema al mandar la plantilla (SendTemplateDto.values), p. ej. ms-pse con el comprobante de pago.
+  else if (variable.origin_type === 'request') value = pick((data as any).request, variable.origin_field);
   return value ?? variable.default_value ?? '-';
 }
 
@@ -572,12 +574,23 @@ export class CampaignsService {
       if (given.length < count) throw new BadRequest(`La plantilla ${template.name} pide ${count} valores en ${where} y llegaron ${given.length}`);
       return given.slice(0, count).map((value) => (String(value ?? '').trim() ? String(value).trim() : '-'));
     };
-    const params: TemplateParameters = {
-      header: String(template.header_type ?? 'NONE').toUpperCase() === 'TEXT' ? fill(body.header, countParameters(template.header_text), 'el encabezado') : [],
-      body: fill(body.body, countParameters(template.body_text), 'el cuerpo'),
-      buttons: {},
-    };
+    // Con `values` y variables en la plantilla, cada {{n}} toma el valor de su variable (por su origin_field): así en la
+    // plantilla se elige qué dato va en cada hueco. Sin ellas, los valores van en orden (header, body, buttons).
+    const variables = body.values ? await this.templates.variablesOf(template) : [];
+    const byName = variables.length > 0;
+    const params: TemplateParameters = byName
+      ? resolveParameters(variables, { data: { request: body.values } } as any, null, template)
+      : {
+          header: String(template.header_type ?? 'NONE').toUpperCase() === 'TEXT' ? fill(body.header, countParameters(template.header_text), 'el encabezado') : [],
+          body: fill(body.body, countParameters(template.body_text), 'el cuerpo'),
+          buttons: {},
+        };
+    if (byName) {
+      params.header = (params.header ?? []).map((value) => (String(value ?? '').trim() ? String(value).trim() : '-'));
+      params.body = (params.body ?? []).map((value) => (String(value ?? '').trim() ? String(value).trim() : '-'));
+    }
     (template.buttons ?? []).forEach((button, index) => {
+      if (byName && params.buttons![index]) return;
       if (String(button.type).toUpperCase() !== 'URL' || countParameters(button.url) === 0) return;
       const value = String(body.buttons?.[String(index)] ?? '').trim();
       if (!value) throw new BadRequest(`Falta el valor del botón ${index} (${button.text}) de la plantilla ${template.name}`);

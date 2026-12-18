@@ -3,7 +3,7 @@
  *
  * Las variables van por nombre (campaign_variables, ver campaign-variables.seed.ts) y la siembra las cambia por sus
  * ids. No se guarda meta_template_id: cada cuenta de WhatsApp (WABA) tiene sus propios ids. En una cuenta nueva:
- * - verificacion_identidad_v2 y contrato_venta quedan LOCAL: se manda a revisión con "Enviar a Meta" en Campañas → Plantillas.
+ * - verificacion_identidad_v2, contrato_venta, comprobante_pago y comprobante_pago_combopay quedan LOCAL: se manda a revisión con "Enviar a Meta" en Campañas → Plantillas.
  * - hello_world es la plantilla de ejemplo que Meta crea en toda cuenta: "Sincronizar" trae su id.
  * "Sincronizar" busca por nombre e idioma y no borra las variables asociadas aquí.
  */
@@ -55,6 +55,38 @@ export const campaignTemplates = (verificationUrl: string): CampaignTemplateSeed
     footer_text: 'Inttelgo',
     buttons: [],
     variables: ['contrato_nombre', 'contrato_titulo'],
+  },
+  {
+    // La envía ms-pse con el PDF del comprobante cuando una transacción PSE queda aprobada o rechazada.
+    name: 'comprobante_pago',
+    language: 'es',
+    category: 'UTILITY',
+    status: 'LOCAL',
+    header_type: 'DOCUMENT',
+    header_text: null,
+    body_text:
+      'Hola {{1}}, tu pago PSE quedó *{{2}}*.\n' +
+      'Valor: {{3}}\nCUS: {{4}}\nFecha: {{5}}\n' +
+      'Te enviamos el comprobante.',
+    footer_text: 'Inttelgo',
+    buttons: [],
+    variables: ['comprobante_nombre', 'comprobante_estado', 'comprobante_valor', 'comprobante_cus', 'comprobante_fecha'],
+  },
+  {
+    // La envía ms-pse con el PDF del comprobante cuando se factura un pago recibido por ComboPay.
+    name: 'comprobante_pago_combopay',
+    language: 'es',
+    category: 'UTILITY',
+    status: 'LOCAL',
+    header_type: 'DOCUMENT',
+    header_text: null,
+    body_text:
+      'Hola {{1}}, recibimos tu pago de la factura {{2}} por ComboPay.\n' +
+      'Valor: {{3}}\nCUS: {{4}}\nFecha: {{5}}\n' +
+      'Te enviamos el comprobante.',
+    footer_text: 'Inttelgo',
+    buttons: [],
+    variables: ['combopay_nombre', 'combopay_factura', 'combopay_valor', 'combopay_cus', 'combopay_fecha'],
   },
   {
     name: 'hello_world',

@@ -137,6 +137,14 @@ export class SendTemplateDto {
   @IsString({ each: true })
   body?: string[];
 
+  /**
+   * Valores por nombre ({"payer_name": "Ana"}): cada variable "request" de la plantilla toma el de su origin_field.
+   * Si la plantilla no tiene variables se usan header/body en orden.
+   */
+  @IsOptional()
+  @IsObject()
+  values?: Record<string, string>;
+
   /** Valor de cada botón URL dinámico, por índice del botón: {"0": "token"}. */
   @IsOptional()
   @IsObject()
