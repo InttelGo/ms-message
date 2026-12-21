@@ -28,6 +28,7 @@ const calls: Call[] = [];
 let wamid = 0;
 let registered456 = false;
 let subscribed = false;
+let flowPublished = false;
 
 const SERVICE = {
   id: 50,
@@ -146,6 +147,24 @@ function stub(req: IncomingMessage, res: ServerResponse, raw: string): void {
       ],
     });
   }
+  // WhatsApp Flows (formularios) en la Graph API.
+  if (url.pathname === '/graph/waba/flows' && req.method === 'POST') return json(200, { id: 'flow-1' });
+  if (url.pathname === '/graph/flow-1/assets' && req.method === 'POST') return json(200, { success: true, validation_errors: [] });
+  if (url.pathname === '/graph/flow-1/publish' && req.method === 'POST') {
+    flowPublished = true;
+    return json(200, { success: true });
+  }
+  if (url.pathname === '/graph/flow-1' && req.method === 'GET') {
+    return json(200, { id: 'flow-1', status: flowPublished ? 'PUBLISHED' : 'DRAFT', validation_errors: [], preview: { preview_url: 'https://business.facebook.com/wa/manage/flows/flow-1/preview' } });
+  }
+  // ms-installation: instalación 77 de la cédula 1032456789.
+  if (url.pathname === '/api/v1/installation/latest' && req.method === 'POST') {
+    const found = (body?.identifications ?? []).includes('1032456789') ? [{ id: 77, identification: '1032456789' }] : [];
+    return json(200, { success: true, data: found });
+  }
+  if (url.pathname === '/api/v1/installation/77') {
+    return json(200, { success: true, data: { id: 77, identification: '1032456789', full_name: 'Ana Pérez' } });
+  }
   json(404, { error: { message: `stub: ${req.method} ${url.pathname}` } });
 }
 
@@ -195,6 +214,7 @@ describe('ms-message (e2e)', () => {
       MS_USER_URL: stubUrl,
       MS_TICKET_URL: stubUrl,
       MS_WORK_URL: stubUrl,
+      MS_INSTALLATION_URL: stubUrl,
       META_GRAPH_URL: `${stubUrl}/graph`,
       META_TOKEN: 'test-token',
       META_NUMBER_ID: '123',
@@ -329,6 +349,31 @@ describe('ms-message (e2e)', () => {
     const payload = await event;
     expect(payload).toMatchObject({ origin: 'agent', area_id: generalAreaId, conversation: { id: conversationId }, message: { content: 'Hola Ana, ya revisamos tu servicio. Costo $55.000' } });
     socket.disconnect();
+  });
+
+  it('reintenta un mensaje que falló', async () => {
+    const sent = await request(app.getHttpServer())
+      .post(`/api/v1/message/conversations/${conversationId}/messages`)
+      .set('X-User-Id', '7')
+      .send({ type: 'text', content: 'Mensaje que va a fallar' })
+      .expect(201);
+    const failedId = sent.body.data.message.message_id;
+    // Aún no falló: no se deja reintentar.
+    await request(app.getHttpServer()).post(`/api/v1/message/conversations/${conversationId}/messages/${failedId}/retry`).set('X-User-Id', '7').expect(400);
+    await webhook({ statuses: [{ id: failedId, status: 'failed', errors: [{ code: 131000, title: 'Something went wrong' }] }] }).expect(200);
+
+    const before = calls.length;
+    const retried = await request(app.getHttpServer())
+      .post(`/api/v1/message/conversations/${conversationId}/messages/${failedId}/retry`)
+      .set('X-User-Id', '7')
+      .expect(200);
+    expect(retried.body.data).toMatchObject({ retried: failedId, message: { type: 'text', content: 'Mensaje que va a fallar', status: 'sent', retry_of: failedId } });
+    const call = calls.slice(before).find((c) => /\/graph\/\d+\/messages/.test(c.path));
+    expect(call?.body).toMatchObject({ to: WA_ID, type: 'text', text: { body: 'Mensaje que va a fallar' } });
+    // Ya reintentado: no otra vez.
+    await request(app.getHttpServer()).post(`/api/v1/message/conversations/${conversationId}/messages/${failedId}/retry`).set('X-User-Id', '7').expect(400);
+    const doc = await mongo.db(DATABASE).collection('conversation').findOne({ 'messages.message_id': failedId }, { projection: { 'messages.$': 1 } });
+    expect(doc?.messages[0]).toMatchObject({ status: 'failed', retried_by: retried.body.data.message.message_id });
   });
 
   it('marca leídos y aplica los estados de entrega del webhook', async () => {
@@ -791,6 +836,19 @@ describe('ms-message (e2e)', () => {
       template: { name: 'promo_internet', components: [{ type: 'body', parameters: [{ type: 'text', text: 'Ana' }, { type: 'text', text: '1C0050' }] }] },
     });
 
+    // Si la plantilla falla, se reintenta con lo mismo que se mandó.
+    const templateWamid = sentTemplate.body.data.message.message_id;
+    await webhook({ statuses: [{ id: templateWamid, status: 'failed', errors: [{ code: 131000 }] }] }).expect(200);
+    const retriedTemplate = await request(app.getHttpServer())
+      .post(`/api/v1/message/conversations/${conversationId}/messages/${templateWamid}/retry`)
+      .set(actor)
+      .expect(200);
+    expect(retriedTemplate.body.data.message).toMatchObject({ type: 'template', retry_of: templateWamid, template: { name: 'promo_internet' } });
+    expect(calls.filter((call) => call.path === '/graph/123/messages' && call.body?.type === 'template').pop()?.body).toMatchObject({
+      to: WA_ID,
+      template: { name: 'promo_internet', components: [{ type: 'body', parameters: [{ type: 'text', text: 'Ana' }, { type: 'text', text: '1C0050' }] }] },
+    });
+
     const recipients = await request(app.getHttpServer()).get(`/api/v1/message/campaigns/${id}/recipients`).expect(200);
     const toClient = recipients.body.data.items.find((item: any) => item.phone === WA_ID);
     expect(toClient).toMatchObject({ status: 'delivered', message_id: nextWamid });
@@ -1164,6 +1222,85 @@ describe('ms-message (e2e)', () => {
     expect(disableDefault.status).toBe(200);
     const select = await request(app.getHttpServer()).get('/api/v1/message/products/select').expect(200);
     expect(select.body.data.items.map((item: any) => [item.key, item.is_default])).toEqual([['principal', false], ['soporte', true]]);
+  });
+
+  it('crea un formulario de WhatsApp, lo publica, lo envía y asocia la respuesta a la instalación por la cédula', async () => {
+    const server = app.getHttpServer();
+    const created = await request(server)
+      .post('/api/v1/message/campaigns/forms')
+      .set('X-User-Id', '7')
+      .send({
+        name: 'Agenda instalación',
+        categories: ['APPOINTMENT_BOOKING'],
+        target_type: 'installation',
+        require_document: true,
+        title: 'Agenda tu visita',
+        submit_label: 'Enviar',
+        fields: [{ key: 'horario', label: 'Horario', type: 'dropdown', required: true, options: [{ title: 'Mañana' }, { title: 'Tarde' }] }],
+      })
+      .expect(201);
+    const form = created.body.data;
+    expect(form.status).toBe('LOCAL');
+    expect(form.flow_json.screens[0].layout.children.map((child: any) => child.type)).toEqual(['TextInput', 'Dropdown', 'Footer']);
+
+    // GET /campaigns/forms no cae en GET /campaigns/:id.
+    const list = await request(server).get('/api/v1/message/campaigns/forms').expect(200);
+    expect(list.body.data.items.map((item: any) => item.name)).toContain('Agenda instalación');
+
+    const submitted = await request(server).post(`/api/v1/message/campaigns/forms/${form.id}/submit`).set('X-User-Id', '7').expect(200);
+    expect(submitted.body.data).toMatchObject({ status: 'DRAFT', meta_flow_id: 'flow-1' });
+    const asset = calls.filter((call) => call.path === '/graph/flow-1/assets').pop();
+    expect(asset?.headers['content-type']).toContain('multipart/form-data');
+    const published = await request(server).post(`/api/v1/message/campaigns/forms/${form.id}/publish`).set('X-User-Id', '7').expect(200);
+    expect(published.body.data.status).toBe('PUBLISHED');
+    const locked = await request(server).put(`/api/v1/message/campaigns/forms/${form.id}`).set('X-User-Id', '7').send({ title: 'Otro' });
+    expect(locked.status).toBe(409);
+
+    // Enviado a la instalación 77 desde el chat.
+    const sent = await request(server)
+      .post(`/api/v1/message/campaigns/forms/${form.id}/send`)
+      .set('X-User-Id', '7')
+      .send({ phone: WA_ID, target_type: 'installation', target_id: 77 })
+      .expect(200);
+    // Sale por el producto por defecto (en este punto, soporte).
+    const message = calls.filter((call) => /^\/graph\/(123|456)\/messages$/.test(call.path) && call.body?.type === 'interactive').pop()?.body;
+    expect(message.interactive).toMatchObject({ type: 'flow', action: { parameters: { flow_id: 'flow-1', flow_token: sent.body.data.flow_token } } });
+    expect(message.interactive.action.parameters.mode).toBeUndefined();
+
+    const reply = (id: string, json: Record<string, unknown>) =>
+      webhook({
+        contacts: [{ wa_id: WA_ID, profile: { name: 'Anita' } }],
+        messages: [{ from: WA_ID, id, timestamp: String(Math.floor(Date.now() / 1000)), type: 'interactive', interactive: { type: 'nfm_reply', nfm_reply: { name: 'flow', body: 'Sent', response_json: JSON.stringify(json) } } }],
+      }).expect(200);
+    const horario = form.fields[0].options[1].id;
+    await reply('wamid.flow.1', { flow_token: sent.body.data.flow_token, documento: '1032456789', horario });
+
+    const ofInstallation = await request(server).get('/api/v1/message/campaigns/forms/responses/target/installation/77').expect(200);
+    expect(ofInstallation.body.data.items).toHaveLength(1);
+    expect(ofInstallation.body.data.items[0]).toMatchObject({ status: 'LINKED', target_id: 77, match: 'sent', form_name: 'Agenda instalación' });
+    expect(ofInstallation.body.data.items[0].rows).toEqual([{ label: 'Cédula', value: '1032456789' }, { label: 'Horario', value: 'Tarde' }]);
+    const chat = await mongo.db(DATABASE).collection('conversation').findOne({ 'messages.message_id': 'wamid.flow.1' });
+    const stored = chat?.messages.find((item: any) => item.message_id === 'wamid.flow.1');
+    expect(stored.content).toContain('Formulario respondido: Agenda instalación · Instalación 77');
+    expect(stored.content).toContain('Horario: Tarde');
+
+    // Cliente sin instalación todavía: la respuesta queda con su cédula y se asocia a mano después.
+    const token = `wf_${form.id}_desdeCampana1`;
+    await reply('wamid.flow.2', { flow_token: token, documento: '88990011', horario });
+    const search = await request(server)
+      .post('/api/v1/message/campaigns/forms/responses/search')
+      .send({ filters: [{ column: 'status', operator: 'equals', value: 'UNLINKED' }] })
+      .expect(200);
+    const pending = search.body.data.items.find((item: any) => item.document === '88990011');
+    expect(pending).toMatchObject({ status: 'UNLINKED', target_id: null });
+    expect(pending.note).toContain('todavía no tiene instalación');
+    const linked = await request(server)
+      .put(`/api/v1/message/campaigns/forms/responses/${pending.id}/link`)
+      .set('X-User-Id', '7')
+      .send({ target_type: 'installation', target_id: 77 })
+      .expect(200);
+    expect(linked.body.data).toMatchObject({ status: 'LINKED', target_id: 77, match: 'manual' });
+    expect(linked.body.data.note).toContain('no es la de la instalación');
   });
 
   it('responde los errores con el sobre estándar', async () => {

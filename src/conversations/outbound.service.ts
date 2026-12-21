@@ -59,10 +59,102 @@ export class OutboundService {
       status: 'sent',
       sender: await this.conversations.agentSender(actorId),
       ...(body.reply_to ? { reply_to: body.reply_to } : {}),
+      payload,
     };
     const updated = await this.conversations.recordOutbound(conversation._id, stored, 'agent');
     await this.closeBotFlow(conversation);
     return { conversation: updated ?? conversation, message: stored };
+  }
+
+  /**
+   * Reintenta un mensaje que salió y falló: lo vuelve a enviar por el mismo número y queda como mensaje nuevo
+   * (`retry_of`); el fallido queda marcado con `retried_by`. Usa lo que se mandó a Meta; los mensajes de antes de
+   * guardarlo se arman otra vez desde lo guardado (texto, archivo, ubicación) y las plantillas con sus variables
+   * llenas de nuevo con los datos actuales del cliente.
+   */
+  async retry(id: string, messageId: string, actorId: number): Promise<{ conversation: ConversationSummary; message: MessageDoc; retried: string }> {
+    const conversation = await this.conversations.summary(id);
+    const found = await this.mongo.conversations.findOne(
+      { _id: conversation._id, 'messages.message_id': messageId },
+      { projection: { 'messages.$': 1 } },
+    );
+    const original = found?.messages?.[0];
+    if (!original) throw new NotFound('El mensaje no existe');
+    if (original.sender?.is_client) throw new BadRequest('Solo se reintentan mensajes que salieron');
+    if (original.status !== 'failed') throw new BadRequest('Solo se reintentan mensajes que fallaron');
+    if (original.retried_by) throw new BadRequest('Este mensaje ya se reintentó');
+    const from = await this.products.numberFor(conversation.product_id);
+    const { payload, message } = await this.retryPayload(original, conversation, from);
+    const wamid = await this.meta.send(
+      { to: conversation.phone, ...payload, ...(original.reply_to ? { context: { message_id: original.reply_to } } : {}) },
+      from,
+    );
+    const stored: MessageDoc = {
+      ...message,
+      message_id: wamid,
+      timestamp: Date.now(),
+      is_read: false,
+      status: 'sent',
+      sender: await this.conversations.agentSender(actorId),
+      ...(original.reply_to ? { reply_to: original.reply_to } : {}),
+      payload,
+      retry_of: original.message_id,
+    };
+    await this.mongo.conversations.updateOne(
+      { _id: conversation._id, 'messages.message_id': messageId },
+      { $set: { 'messages.$.retried_by': wamid, 'messages.$.update_at': new Date() } },
+    );
+    const updated = await this.conversations.recordOutbound(conversation._id, stored, 'agent');
+    return { conversation: updated ?? conversation, message: stored, retried: messageId };
+  }
+
+  private async retryPayload(
+    original: MessageDoc,
+    conversation: ConversationSummary,
+    from: string | null,
+  ): Promise<{ payload: Record<string, unknown>; message: Omit<MessageDoc, 'message_id' | 'timestamp' | 'sender'> }> {
+    const copy = {
+      type: original.type,
+      content: original.content ?? null,
+      ...(original.document_url ? { document_url: original.document_url } : {}),
+      ...(original.file_name ? { file_name: original.file_name } : {}),
+      ...(original.mime_type ? { mime_type: original.mime_type } : {}),
+      ...(original.location ? { location: original.location } : {}),
+      ...(original.template ? { template: original.template } : {}),
+    } as Omit<MessageDoc, 'message_id' | 'timestamp' | 'sender'>;
+    if (original.payload && typeof original.payload === 'object') {
+      const { to: _to, context: _context, ...payload } = original.payload as Record<string, unknown>;
+      return { payload, message: copy };
+    }
+    switch (original.type) {
+      case 'text':
+        if (!original.content?.trim()) throw new BadRequest('El mensaje no tiene texto para reenviar');
+        return { payload: { type: 'text', text: { body: original.content, preview_url: true } }, message: copy };
+      case 'image':
+      case 'video':
+      case 'document':
+      case 'audio':
+      case 'sticker': {
+        // Meta guarda el archivo subido 30 días: después hay que volver a subirlo.
+        if (!original.document_url) throw new BadRequest('El mensaje no tiene el archivo para reenviar');
+        const media: Record<string, unknown> = { id: original.document_url };
+        const caption = original.content && !Object.values(DEFAULT_CONTENT).includes(original.content) ? original.content : null;
+        if (caption && ['image', 'video', 'document'].includes(original.type) && original.content !== original.file_name) media.caption = caption;
+        if (original.type === 'document' && original.file_name) media.filename = original.file_name;
+        return { payload: { type: original.type, [original.type]: media }, message: copy };
+      }
+      case 'location':
+        if (!original.location) throw new BadRequest('El mensaje no tiene la ubicación para reenviar');
+        return { payload: { type: 'location', location: original.location }, message: copy };
+      case 'template': {
+        if (!original.template?.id) throw new BadRequest('No se sabe qué plantilla era: envíala otra vez desde las plantillas');
+        // La plantilla se arma de nuevo (aprobada, con sus variables llenas con los datos actuales del cliente).
+        const rebuilt = await this.buildTemplate({ type: 'template', template_id: original.template.id } as SendMessageDto, conversation, from);
+        return { payload: rebuilt.payload, message: { ...copy, ...rebuilt.message } };
+      }
+      default:
+        throw new BadRequest(`Los mensajes de tipo ${original.type} no se pueden reintentar`);
+    }
   }
 
   /**

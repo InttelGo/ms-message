@@ -8,7 +8,7 @@ describe('WebhookService.process', () => {
     const campaigns = { applyStatus: jest.fn(), applyInbound: jest.fn().mockResolvedValue(undefined) };
     const bot = { enabledFor: jest.fn().mockReturnValue(false), handle: jest.fn() };
     const products = { byPhoneNumberId: jest.fn().mockResolvedValue(product) };
-    const webhook = new WebhookService(conversations as any, campaigns as any, bot as any, products as any, { meta: {} } as any);
+    const webhook = new WebhookService(conversations as any, campaigns as any, bot as any, products as any, { meta: {} } as any, {} as any);
     return { webhook, conversations };
   }
 

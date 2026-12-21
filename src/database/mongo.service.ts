@@ -16,6 +16,8 @@ import type {
   FlowUserStateDoc,
   MapNodeStatusDoc,
   ProductDoc,
+  WhatsappFormDoc,
+  WhatsappFormResponseDoc,
 } from './documents';
 import { ALL_SCHEMAS, COLLECTIONS, CollectionSchema } from './schemas';
 
@@ -85,6 +87,12 @@ export class MongoService implements OnModuleInit, OnApplicationShutdown {
   }
   get campaignStatusBuffer(): Collection<CampaignStatusBufferDoc> {
     return this.db.collection<CampaignStatusBufferDoc>(COLLECTIONS.campaign_status_buffer);
+  }
+  get whatsappForms(): Collection<WhatsappFormDoc> {
+    return this.db.collection<WhatsappFormDoc>(COLLECTIONS.whatsapp_forms);
+  }
+  get whatsappFormResponses(): Collection<WhatsappFormResponseDoc> {
+    return this.db.collection<WhatsappFormResponseDoc>(COLLECTIONS.whatsapp_form_responses);
   }
 
   /** Los flujos guardaban un solo `product_id`; ahora es la lista `product_ids` (vacía: todos). */

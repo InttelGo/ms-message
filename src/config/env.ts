@@ -41,6 +41,8 @@ export interface AppConfig {
     user_url: string;
     ticket_url: string;
     work_url: string;
+    /** ms-installation: instalación a la que se asocia la respuesta de un formulario (por id o por cédula). */
+    installation_url: string;
     /** ms-build y ms-pse: última factura y transacción de cada servicio (variables de plantilla). Vacío las desactiva. */
     build_url: string;
     pse_url: string;
@@ -115,6 +117,7 @@ export function readConfig(): AppConfig {
       user_url: url('MS_USER_URL', 'http://localhost:8005'),
       ticket_url: url('MS_TICKET_URL', 'http://localhost:8031'),
       work_url: url('MS_WORK_URL', 'http://localhost:8032'),
+      installation_url: url('MS_INSTALLATION_URL', 'http://localhost:8004'),
       build_url: url('MS_BUILD_URL', 'http://localhost:8011'),
       pse_url: url('MS_PSE_URL', 'http://localhost:8012'),
       timeout_ms: int('SERVICES_TIMEOUT_MS', 10000),

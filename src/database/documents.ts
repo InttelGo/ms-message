@@ -76,6 +76,11 @@ export interface MessageDoc {
   update_at?: Date | null;
   /** Plantilla tal como le llegó al cliente (encabezado, cuerpo, pie y botones con las variables ya puestas). */
   template?: SentTemplate | null;
+  /** Lo que se mandó a la Cloud API (sin `to`): con esto se reintenta un mensaje que falló. */
+  payload?: Record<string, unknown> | null;
+  /** En el mensaje que falló: id del reenvío. En el reenvío: id del que falló. */
+  retried_by?: string | null;
+  retry_of?: string | null;
 }
 
 export interface SentTemplate {
@@ -214,10 +219,13 @@ export interface CampaignDoc extends Audit {
 }
 
 export interface TemplateButton {
-  type: 'QUICK_REPLY' | 'URL' | 'PHONE_NUMBER' | string;
+  type: 'QUICK_REPLY' | 'URL' | 'PHONE_NUMBER' | 'FLOW' | string;
   text: string;
   url?: string | null;
   phone_number?: string | null;
+  /** Botón FLOW: formulario de WhatsApp que abre (id aquí) y su id en Meta. */
+  form_id?: string | null;
+  flow_id?: string | null;
 }
 
 export interface CampaignTemplateDoc extends Audit {
@@ -319,4 +327,75 @@ export interface ProductDoc extends Audit {
   area_id: ObjectId | null;
   is_default: boolean;
   active: boolean;
+}
+
+// ─── Formularios de WhatsApp (WhatsApp Flows) ───────────────────────────────
+
+export type FormFieldType = 'text' | 'textarea' | 'number' | 'email' | 'phone' | 'date' | 'dropdown' | 'radio' | 'checkbox';
+
+export interface FormFieldOption {
+  id: string;
+  title: string;
+}
+
+export interface FormField {
+  /** Nombre del campo en la respuesta: minúsculas, números y _. */
+  key: string;
+  label: string;
+  type: FormFieldType;
+  required: boolean;
+  helper_text?: string | null;
+  /** Opciones de dropdown, radio y checkbox. */
+  options?: FormFieldOption[] | null;
+}
+
+/** A qué se asocia la respuesta: instalación, ticket, tarea, servicio, cliente o nada. */
+export type FormTargetType = 'none' | 'installation' | 'ticket' | 'work' | 'service' | 'client';
+
+export interface WhatsappFormDoc extends Audit {
+  _id: ObjectId;
+  name: string;
+  description: string | null;
+  /** Categorías de Meta (SIGN_UP, CUSTOMER_SUPPORT, SURVEY…). */
+  categories: string[];
+  target_type: FormTargetType;
+  /** Pide la cédula: con ella se valida o se busca la instalación (el cliente puede no estar creado aún). */
+  require_document: boolean;
+  title: string;
+  intro_text: string | null;
+  submit_label: string;
+  fields: FormField[];
+  meta_flow_id: string | null;
+  /** LOCAL (solo aquí), DRAFT, PUBLISHED, DEPRECATED, BLOCKED o THROTTLED (los de Meta). */
+  status: string;
+  validation_errors: string[];
+  preview_url: string | null;
+  published_at: Date | null;
+}
+
+/**
+ * Un formulario enviado a un cliente y su respuesta. `flow_token` es lo que Meta devuelve con la respuesta.
+ * SENT: enviado sin responder · ANSWERED: respondido (formulario sin asociación) · LINKED: respondido y asociado ·
+ * UNLINKED: respondido sin a qué asociarlo (p. ej. la cédula no tiene instalación todavía) · MISMATCH: la cédula no es
+ * la de la instalación a la que se envió.
+ */
+export interface WhatsappFormResponseDoc extends Audit {
+  _id: ObjectId;
+  form_id: ObjectId | null;
+  flow_token: string;
+  phone: string;
+  product_id: ObjectId | null;
+  target_type: FormTargetType;
+  target_id: number | null;
+  target_label: string | null;
+  document: string | null;
+  status: 'SENT' | 'ANSWERED' | 'LINKED' | 'UNLINKED' | 'MISMATCH';
+  /** Cómo se asoció: al enviar, por cédula, por teléfono o a mano. */
+  match: 'sent' | 'document' | 'phone' | 'manual' | null;
+  note: string | null;
+  answers: Record<string, unknown> | null;
+  message_id: string | null;
+  response_message_id: string | null;
+  sent_at: Date | null;
+  answered_at: Date | null;
 }

@@ -114,6 +114,13 @@ export class ConversationsController {
     return this.outbound.send(id, body, actorId);
   }
 
+  /** Vuelve a enviar un mensaje que falló (texto, archivo, ubicación o plantilla). */
+  @Post(':id/messages/:message_id/retry')
+  @HttpCode(200)
+  retry(@Param('id') id: string, @Param('message_id') messageId: string, @ActorId() actorId: number) {
+    return this.outbound.retry(id, messageId, actorId);
+  }
+
   @Put(':id/messages/read')
   markAllRead(@Param('id') id: string) {
     return this.conversations.markAllRead(id);

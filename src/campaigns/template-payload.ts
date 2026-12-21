@@ -1,4 +1,5 @@
 import type { CampaignTemplateDoc } from '../database/documents';
+import { newFlowToken } from '../forms/flow-token';
 
 export interface TemplateParameters {
   header?: string[];
@@ -10,6 +11,11 @@ export interface TemplateParameters {
    * (archivo subido antes a /{phone_number_id}/media; dura 30 días). Con imágenes guardadas aquí se usa `id`.
    */
   header_media?: { link: string } | { id: string; filename?: string } | null;
+  /**
+   * Token de los botones FLOW por índice (lo devuelve WhatsApp con la respuesta del formulario). Si falta, se genera
+   * uno con el id del formulario y la respuesta se asocia por cédula o teléfono.
+   */
+  flow_tokens?: Record<number, string>;
 }
 
 /** Reemplaza {{1}}, {{2}}… por los parámetros (para guardar el texto que vio el cliente). */
@@ -66,6 +72,11 @@ export function templateComponents(template: CampaignTemplateDoc, params: Templa
   for (const [index, text] of Object.entries(params.buttons ?? {})) {
     components.push({ type: 'button', sub_type: 'url', index: String(index), parameters: [{ type: 'text', text }] });
   }
+  (template.buttons ?? []).forEach((button, index) => {
+    if (String(button.type).toUpperCase() !== 'FLOW') return;
+    const token = params.flow_tokens?.[index] ?? newFlowToken(button.form_id);
+    components.push({ type: 'button', sub_type: 'flow', index: String(index), parameters: [{ type: 'action', action: { flow_token: token } }] });
+  });
   return components;
 }
 

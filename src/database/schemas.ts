@@ -23,6 +23,8 @@ export const COLLECTIONS = {
   campaign_status_buffer: 'campaign_status_buffer',
   quick_responses: 'quick_responses',
   products: 'products',
+  whatsapp_forms: 'whatsapp_forms',
+  whatsapp_form_responses: 'whatsapp_form_responses',
 } as const;
 
 const DATE_OR_NULL = { bsonType: ['date', 'null'] };
@@ -159,6 +161,9 @@ export const conversationSchema: CollectionSchema = {
               location: { bsonType: ['object', 'null'] },
               bot_key: { bsonType: ['string', 'null'], description: 'Llave del semi-agente que generó el mensaje' },
               action_id: { bsonType: ['string', 'null'], description: 'Botón/lista interactiva elegida por el cliente' },
+              payload: { bsonType: ['object', 'null'], description: 'Payload enviado a la Cloud API (sin to): para reintentar' },
+              retried_by: { bsonType: ['string', 'null'], description: 'Id del reenvío de este mensaje fallido' },
+              retry_of: { bsonType: ['string', 'null'], description: 'Id del mensaje fallido que este reenvía' },
               actions: { bsonType: ['array', 'null'] },
               campaign_id: { bsonType: ['objectId', 'null'] },
               reply_to: { bsonType: ['string', 'null'], description: 'wamid del mensaje citado' },
@@ -563,6 +568,78 @@ export const productSchema: CollectionSchema = {
   ],
 };
 
+export const FORM_TARGET_TYPES = ['none', 'installation', 'ticket', 'work', 'service', 'client'] as const;
+export const FORM_FIELD_TYPES = ['text', 'textarea', 'number', 'email', 'phone', 'date', 'dropdown', 'radio', 'checkbox'] as const;
+/** Categorías de Flows en Meta. */
+export const FLOW_CATEGORIES = ['SIGN_UP', 'SIGN_IN', 'APPOINTMENT_BOOKING', 'LEAD_GENERATION', 'CONTACT_US', 'CUSTOMER_SUPPORT', 'SURVEY', 'OTHER'] as const;
+export const FORM_RESPONSE_STATUSES = ['SENT', 'ANSWERED', 'LINKED', 'UNLINKED', 'MISMATCH'] as const;
+
+export const whatsappFormSchema: CollectionSchema = {
+  collection: COLLECTIONS.whatsapp_forms,
+  validator: {
+    $jsonSchema: {
+      bsonType: 'object',
+      required: ['name', 'categories', 'target_type', 'require_document', 'title', 'submit_label', 'fields', 'status', 'create_at'],
+      properties: {
+        name: { bsonType: 'string', minLength: 1 },
+        description: { bsonType: ['string', 'null'] },
+        categories: { bsonType: 'array', items: { bsonType: 'string', enum: [...FLOW_CATEGORIES] } },
+        target_type: { bsonType: 'string', enum: [...FORM_TARGET_TYPES] },
+        require_document: { bsonType: 'bool' },
+        title: { bsonType: 'string', minLength: 1 },
+        intro_text: { bsonType: ['string', 'null'] },
+        submit_label: { bsonType: 'string', minLength: 1 },
+        fields: { bsonType: 'array' },
+        meta_flow_id: { bsonType: ['string', 'null'] },
+        status: { bsonType: 'string' },
+        validation_errors: { bsonType: ['array', 'null'] },
+        preview_url: { bsonType: ['string', 'null'] },
+        published_at: DATE_OR_NULL,
+        ...AUDIT,
+      },
+    },
+  },
+  indexes: [
+    { keys: { name: 1 }, options: { unique: true, name: 'uniq_whatsapp_form_name', partialFilterExpression: { delete_at: { $type: 'null' } } } },
+    { keys: { meta_flow_id: 1 }, options: { name: 'idx_whatsapp_form_meta_flow' } },
+  ],
+};
+
+export const whatsappFormResponseSchema: CollectionSchema = {
+  collection: COLLECTIONS.whatsapp_form_responses,
+  validator: {
+    $jsonSchema: {
+      bsonType: 'object',
+      required: ['flow_token', 'phone', 'target_type', 'status', 'create_at'],
+      properties: {
+        form_id: { bsonType: ['objectId', 'null'] },
+        flow_token: { bsonType: 'string', minLength: 1 },
+        phone: { bsonType: 'string' },
+        product_id: { bsonType: ['objectId', 'null'] },
+        target_type: { bsonType: 'string', enum: [...FORM_TARGET_TYPES] },
+        target_id: { bsonType: ['int', 'long', 'null'] },
+        target_label: { bsonType: ['string', 'null'] },
+        document: { bsonType: ['string', 'null'] },
+        status: { bsonType: 'string', enum: [...FORM_RESPONSE_STATUSES] },
+        match: { bsonType: ['string', 'null'] },
+        note: { bsonType: ['string', 'null'] },
+        answers: { bsonType: ['object', 'null'] },
+        message_id: { bsonType: ['string', 'null'] },
+        response_message_id: { bsonType: ['string', 'null'] },
+        sent_at: DATE_OR_NULL,
+        answered_at: DATE_OR_NULL,
+        ...AUDIT,
+      },
+    },
+  },
+  indexes: [
+    { keys: { flow_token: 1 }, options: { unique: true, name: 'uniq_whatsapp_form_response_token' } },
+    { keys: { target_type: 1, target_id: 1 }, options: { name: 'idx_whatsapp_form_response_target' } },
+    { keys: { document: 1 }, options: { name: 'idx_whatsapp_form_response_document' } },
+    { keys: { form_id: 1, create_at: -1 }, options: { name: 'idx_whatsapp_form_response_form' } },
+  ],
+};
+
 export const ALL_SCHEMAS: CollectionSchema[] = [
   productSchema,
   areaSchema,
@@ -578,4 +655,6 @@ export const ALL_SCHEMAS: CollectionSchema[] = [
   campaignRecipientSchema,
   campaignStatusBufferSchema,
   quickResponseSchema,
+  whatsappFormSchema,
+  whatsappFormResponseSchema,
 ];

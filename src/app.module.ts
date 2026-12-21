@@ -11,6 +11,7 @@ import { APP_CONFIG, readConfig } from './config/env';
 import { ConversationsModule } from './conversations/conversations.module';
 import { DatabaseModule } from './database/database.module';
 import { FlowsModule } from './flows/flows.module';
+import { FormsModule } from './forms/forms.module';
 import { HealthController } from './health/health.controller';
 import { IntegrationsModule } from './integrations/integrations.module';
 import { MapNodeStatusesModule } from './map-node-statuses/map-node-statuses.module';
@@ -39,6 +40,8 @@ class ConfigModule {}
     FlowsModule,
     ConversationsModule,
     BotModule,
+    // Antes que campañas: GET /campaigns/forms no debe caer en GET /campaigns/:id.
+    FormsModule,
     CampaignsModule,
     WebhookModule,
   ],

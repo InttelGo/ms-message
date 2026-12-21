@@ -4,6 +4,7 @@ import { APP_CONFIG, AppConfig } from '../config/env';
 import { BotService } from '../bot/bot.service';
 import { CampaignsService } from '../campaigns/campaigns.service';
 import { ConversationsService } from '../conversations/conversations.service';
+import { FormsService } from '../forms/forms.service';
 import { ProductsService } from '../products/products.service';
 import { parseIncoming, parseStatus } from './webhook.parser';
 
@@ -25,6 +26,7 @@ export class WebhookService {
     private readonly bot: BotService,
     private readonly products: ProductsService,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
+    private readonly forms: FormsService,
   ) {}
 
   /** `GET /webhook`: Meta manda hub.challenge y espera recibirlo de vuelta si el token coincide. */
@@ -83,6 +85,15 @@ export class WebhookService {
             if (await this.conversations.exists(String(message.id))) continue;
             const profileName = contact?.profile?.name?.trim() || null;
             const parsed = parseIncoming(message, waId, profileName);
+            if (parsed.flow_reply !== null) {
+              // Respuesta de un formulario: se guarda y asocia; en el chat queda con las respuestas legibles.
+              parsed.message.content = await this.forms
+                .receive({ product: product!, wa_id: waId, message_id: String(message.id), response_json: parsed.flow_reply })
+                .catch((error) => {
+                  this.log.error(`Formulario (${waId}): ${error.message}`);
+                  return parsed.message.content;
+                });
+            }
             const stored = await this.conversations.receive({ product: product!, wa_id: waId, profile_name: profileName, message: parsed.message });
             if (!stored) continue;
             result.messages++;

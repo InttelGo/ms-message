@@ -7,6 +7,8 @@ export interface ParsedIncoming {
   bot_content: string | null;
   action_id: string | null;
   run_bot: boolean;
+  /** Respuesta de un formulario de WhatsApp (Flow): el JSON con el flow_token y lo que llenó el cliente. */
+  flow_reply: string | null;
 }
 
 export interface ParsedStatus {
@@ -33,6 +35,7 @@ export function parseIncoming(message: any, waId: string, profileName: string | 
   let mimeType: string | null = null;
   let location: MessageDoc['location'] = null;
   let actionId: string | null = null;
+  let flowReply: string | null = null;
 
   switch (type) {
     case 'text':
@@ -45,6 +48,9 @@ export function parseIncoming(message: any, waId: string, profileName: string | 
       } else if (message.interactive?.type === 'list_reply') {
         content = message.interactive.list_reply?.title ?? '';
         actionId = message.interactive.list_reply?.id ?? null;
+      } else if (message.interactive?.type === 'nfm_reply') {
+        content = 'Formulario respondido';
+        flowReply = String(message.interactive.nfm_reply?.response_json ?? '{}');
       } else {
         content = 'Respuesta interactiva';
       }
@@ -124,6 +130,7 @@ export function parseIncoming(message: any, waId: string, profileName: string | 
     action_id: actionId,
     // El audio también pasa por el bot con su texto ("Audio recibido"): lo atiende el flujo audio_no_soportado.
     run_bot: ((type === 'text' || type === 'audio') && Boolean(content)) || ((type === 'interactive' || type === 'button') && Boolean(actionId)),
+    flow_reply: flowReply,
   };
 }
 

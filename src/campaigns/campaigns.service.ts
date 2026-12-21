@@ -506,8 +506,10 @@ export class CampaignsService {
     const params = resolveParameters(variables, recipient, headerMedia, template);
     const parameters = [...(params.header ?? []), ...(params.body ?? [])];
     let wamid: string;
+    let sentPayload: Record<string, unknown> | null = null;
     try {
-      wamid = await this.meta.send({ to: recipient.phone, ...templatePayload(template, params) }, from);
+      sentPayload = templatePayload(template, params);
+      wamid = await this.meta.send({ to: recipient.phone, ...sentPayload }, from);
     } catch (error) {
       const now = new Date();
       const code = errorCodeOf(error);
@@ -536,7 +538,7 @@ export class CampaignsService {
     );
     await this.mongo.campaigns.updateOne({ _id: campaign._id }, { $inc: { total_sent: 1 } });
     await this.replayBufferedStatuses(wamid);
-    if (product) await this.copyToConversation(campaign, template, params, recipient, wamid, product);
+    if (product) await this.copyToConversation(campaign, template, params, recipient, wamid, product, sentPayload);
     return true;
   }
 
@@ -601,12 +603,14 @@ export class CampaignsService {
     if (body.product_id && !product) throw new NotFound(`Producto ${body.product_id} no existe`);
     const from = product?.phone_number_id ?? (this.config.meta.number_id || null);
     let wamid: string;
+    let directPayload: Record<string, unknown> | null = null;
     try {
       if (document) {
         const mediaId = await this.meta.uploadMedia({ buffer: document.buffer, mimetype: 'application/pdf', originalname: document.filename }, from);
         params.header_media = { id: mediaId, filename: document.filename };
       }
-      wamid = await this.meta.send({ to, ...templatePayload(template, params) }, from);
+      directPayload = templatePayload(template, params);
+      wamid = await this.meta.send({ to, ...directPayload }, from);
     } catch (error) {
       this.log.warn(`Plantilla ${template.name} (${template.language}) a ${to} rechazada: ${error?.message ?? error}`);
       // Con el nombre e idioma que se enviaron: el 132001 de Meta es que no tiene esa plantilla con ese nombre e idioma.
@@ -623,6 +627,7 @@ export class CampaignsService {
           status: 'sent',
           timestamp: Date.now(),
           sender: { id: String(actorId), name: `Plantilla: ${template.name}`, is_client: false },
+          payload: directPayload,
           template: { id: template._id.toHexString(), name: template.name, language: template.language, preview: renderPreview(template, params) },
         });
       } catch (error) {
@@ -664,6 +669,7 @@ export class CampaignsService {
     recipient: CampaignRecipientDoc,
     wamid: string,
     product: ProductDoc,
+    payload: Record<string, unknown> | null = null,
   ): Promise<void> {
     try {
       await this.conversations.recordTemplate(
@@ -678,6 +684,7 @@ export class CampaignsService {
           timestamp: Date.now(),
           sender: { id: 'campaign', name: `Campaña: ${campaign.name}`, is_client: false },
           campaign_id: campaign._id,
+          payload,
           template: {
             id: template._id.toHexString(),
             name: template.name,

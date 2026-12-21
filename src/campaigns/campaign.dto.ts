@@ -23,8 +23,9 @@ import { EDITABLE_HEADER_TYPES, RECIPIENT_STATUSES, TEMPLATE_CATEGORIES, VARIABL
 // ─── Plantillas ─────────────────────────────────────────────────────────────
 
 export class TemplateButtonDto {
-  @IsIn(['QUICK_REPLY', 'URL', 'PHONE_NUMBER'])
-  type: 'QUICK_REPLY' | 'URL' | 'PHONE_NUMBER';
+  /** FLOW: abre un formulario de WhatsApp (form_id) ya creado en Meta. */
+  @IsIn(['QUICK_REPLY', 'URL', 'PHONE_NUMBER', 'FLOW'])
+  type: 'QUICK_REPLY' | 'URL' | 'PHONE_NUMBER' | 'FLOW';
 
   @IsString()
   @IsNotEmpty()
@@ -40,6 +41,11 @@ export class TemplateButtonDto {
   @IsString()
   @MaxLength(20)
   phone_number?: string;
+
+  @ValidateIf((button: TemplateButtonDto) => button.type === 'FLOW')
+  @IsString()
+  @Matches(/^[a-f0-9]{24}$/, { message: 'form_id debe ser el id del formulario' })
+  form_id?: string;
 }
 
 export class CreateTemplateDto {

@@ -15,6 +15,7 @@ import { SENDABLE_HEADER_TYPES } from '../database/schemas';
 import { MediaStorage } from './media.storage';
 import { samplePdf } from './sample-document';
 import { countParameters, renderPositional, renderPreview, TemplatePreview, templateSlots } from './template-payload';
+import { FLOW_SCREEN } from '../forms/flow-json';
 
 /** Estados de Meta en los que la plantilla sigue en revisión (la revisa TemplateStatusWorker). */
 export const IN_REVIEW_STATUSES = ['PENDING', 'IN_APPEAL'];
@@ -177,7 +178,7 @@ export class TemplatesService {
       header_text: body.header_text?.trim() || null,
       body_text: body.body_text,
       footer_text: body.footer_text?.trim() || null,
-      buttons: (body.buttons ?? []) as TemplateButton[],
+      buttons: await this.withFlows(body.buttons),
       variable_ids: await this.variableIds(body.variable_ids),
       create_at: new Date(),
       create_by: actorId,
@@ -206,7 +207,7 @@ export class TemplatesService {
     if (body.header_text !== undefined) changes.header_text = body.header_text?.trim() || null;
     if (body.body_text !== undefined) changes.body_text = body.body_text;
     if (body.footer_text !== undefined) changes.footer_text = body.footer_text?.trim() || null;
-    if (body.buttons !== undefined) changes.buttons = body.buttons as TemplateButton[];
+    if (body.buttons !== undefined) changes.buttons = await this.withFlows(body.buttons);
     if (body.variable_ids !== undefined) changes.variable_ids = await this.variableIds(body.variable_ids);
     if (Object.keys(changes).length === 0) throw new BadRequest('No hay campos por actualizar');
     await this.mongo.campaignTemplates.updateOne({ _id: current._id }, { $set: { ...changes, update_at: new Date(), update_by: actorId } });
@@ -270,6 +271,8 @@ export class TemplatesService {
           // Meta exige un ejemplo de la URL completa cuando el botón lleva {{1}}; sin él rechaza la plantilla.
           ...(button.type === 'URL' && countParameters(button.url) > 0 ? { example: [renderPositional(button.url, [URL_EXAMPLE])] } : {}),
           ...(button.phone_number ? { phone_number: button.phone_number } : {}),
+          // Botón de formulario: abre la pantalla del Flow (el token va en cada envío).
+          ...(String(button.type).toUpperCase() === 'FLOW' ? { flow_id: button.flow_id, navigate_screen: FLOW_SCREEN, flow_action: 'navigate' } : {}),
         })),
       });
     }
@@ -381,7 +384,13 @@ export class TemplatesService {
         header_text: header?.text ?? null,
         body_text: body?.text ?? '',
         footer_text: footer?.text ?? null,
-        buttons: buttons.map((button: any) => ({ type: button.type, text: button.text, url: button.url ?? null, phone_number: button.phone_number ?? null })),
+        buttons: await Promise.all(buttons.map(async (button: any) => ({
+          type: button.type,
+          text: button.text,
+          url: button.url ?? null,
+          phone_number: button.phone_number ?? null,
+          ...(button.flow_id ? { flow_id: String(button.flow_id), form_id: await this.formOfFlow(String(button.flow_id)) } : {}),
+        }))),
       };
       if (!fields.body_text) continue;
       // Por id de Meta primero: si quedó guardada con otro nombre, se le pone el de Meta (si nadie más lo usa).
@@ -409,6 +418,30 @@ export class TemplatesService {
       else if (result.modifiedCount) updated++;
     }
     return { created, updated, total: remote.length };
+  }
+
+  /** Botones FLOW: el formulario tiene que existir y estar creado en Meta; se guarda su id de Meta. */
+  private async withFlows(buttons: CreateTemplateDto['buttons'] | undefined): Promise<TemplateButton[]> {
+    const list = (buttons ?? []) as TemplateButton[];
+    if (list.filter((button) => String(button.type).toUpperCase() === 'FLOW').length > 1) {
+      throw new BadRequest('La plantilla admite un solo botón de formulario');
+    }
+    return Promise.all(list.map(async (button) => {
+      if (String(button.type).toUpperCase() !== 'FLOW') {
+        const { form_id: _form, flow_id: _flow, ...rest } = button;
+        return rest;
+      }
+      const form = await this.mongo.whatsappForms.findOne({ _id: toObjectId(button.form_id, 'form_id'), delete_at: null });
+      if (!form) throw new NotFound('El formulario del botón no existe');
+      if (!form.meta_flow_id) throw new BadRequest(`Envía primero el formulario "${form.name}" a Meta`);
+      return { type: 'FLOW', text: button.text, form_id: form._id.toHexString(), flow_id: form.meta_flow_id };
+    }));
+  }
+
+  /** Formulario guardado aquí con ese id de Meta (para las plantillas que se traen de Meta). */
+  private async formOfFlow(flowId: string): Promise<string | null> {
+    const form = await this.mongo.whatsappForms.findOne({ meta_flow_id: flowId, delete_at: null }, { projection: { _id: 1 } });
+    return form?._id.toHexString() ?? null;
   }
 
   private async variableIds(ids: string[] | undefined): Promise<ObjectId[]> {

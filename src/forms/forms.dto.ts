@@ -1,0 +1,150 @@
+import { PartialType } from '@nestjs/mapped-types';
+import { Type } from 'class-transformer';
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+  Min,
+  ValidateNested,
+} from 'class-validator';
+import { FLOW_CATEGORIES, FORM_FIELD_TYPES, FORM_TARGET_TYPES } from '../database/schemas';
+import { INTRO_MAX, SUBMIT_MAX, TITLE_MAX } from './flow-json';
+
+export class FormFieldOptionDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  id?: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(30)
+  title: string;
+}
+
+export class FormFieldDto {
+  @IsString()
+  @Matches(/^[a-z][a-z0-9_]{0,39}$/, { message: 'key usa minúsculas, números y _ y empieza con letra' })
+  key: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(40)
+  label: string;
+
+  @IsIn([...FORM_FIELD_TYPES])
+  type: (typeof FORM_FIELD_TYPES)[number];
+
+  @IsBoolean()
+  required: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  helper_text?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(200)
+  @ValidateNested({ each: true })
+  @Type(() => FormFieldOptionDto)
+  options?: FormFieldOptionDto[] | null;
+}
+
+export class CreateFormDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(120)
+  name: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  description?: string | null;
+
+  @IsArray()
+  @ArrayMinSize(1)
+  @IsIn([...FLOW_CATEGORIES], { each: true })
+  categories: (typeof FLOW_CATEGORIES)[number][];
+
+  @IsIn([...FORM_TARGET_TYPES])
+  target_type: (typeof FORM_TARGET_TYPES)[number];
+
+  @IsBoolean()
+  require_document: boolean;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(TITLE_MAX)
+  title: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(INTRO_MAX)
+  intro_text?: string | null;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(SUBMIT_MAX)
+  submit_label: string;
+
+  @IsArray()
+  @ArrayMaxSize(40)
+  @ValidateNested({ each: true })
+  @Type(() => FormFieldDto)
+  fields: FormFieldDto[];
+}
+
+export class UpdateFormDto extends PartialType(CreateFormDto) {}
+
+/** Enviar el formulario por WhatsApp a un número (dentro de las 24 h desde el último mensaje del cliente). */
+export class SendFormDto {
+  @IsString()
+  @Matches(/^\+?\d{7,15}$/, { message: 'phone debe ser un número de teléfono' })
+  phone: string;
+
+  @IsOptional()
+  @IsString()
+  product_id?: string;
+
+  /** A qué se asocia la respuesta; si no viene, el del formulario. */
+  @IsOptional()
+  @IsIn([...FORM_TARGET_TYPES])
+  target_type?: (typeof FORM_TARGET_TYPES)[number];
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  target_id?: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1024)
+  body_text?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(20)
+  button_text?: string;
+}
+
+/** Asociar a mano una respuesta (o volver a buscar por cédula/teléfono si no viene target_id). */
+export class LinkResponseDto {
+  @IsIn([...FORM_TARGET_TYPES])
+  target_type: (typeof FORM_TARGET_TYPES)[number];
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  target_id?: number;
+}

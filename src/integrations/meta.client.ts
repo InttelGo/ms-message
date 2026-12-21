@@ -208,6 +208,54 @@ export class MetaClient {
     return this.request(`/${this.wabaId(wabaId)}/message_templates`, { method: 'POST', json: body });
   }
 
+  // ─── WhatsApp Flows (formularios) ─────────────────────────────────────────
+
+  /** Crea el Flow (borrador, sin JSON) en la cuenta. Devuelve su id. */
+  async createFlow(name: string, categories: string[], wabaId?: string | null): Promise<string> {
+    const data = await this.request(`/${this.wabaId(wabaId)}/flows`, { method: 'POST', json: { name, categories } });
+    if (!data?.id) throw new BadGateway('Meta no devolvió el id del formulario');
+    return String(data.id);
+  }
+
+  /** Cambia nombre y categorías del Flow. */
+  async updateFlowMetadata(flowId: string, name: string, categories: string[]): Promise<void> {
+    await this.request(`/${encodeURIComponent(flowId)}`, { method: 'POST', json: { name, categories } });
+  }
+
+  /**
+   * Sube el Flow JSON (solo en borrador). Meta lo valida y devuelve los errores, que no impiden guardarlo pero sí
+   * publicarlo: `[{ error, error_type, message, line_start, … }]`.
+   */
+  async uploadFlowJson(flowId: string, flowJson: unknown): Promise<any[]> {
+    const form = new FormData();
+    form.append('name', 'flow.json');
+    form.append('asset_type', 'FLOW_JSON');
+    form.append('file', new Blob([JSON.stringify(flowJson)], { type: 'application/json' }), 'flow.json');
+    const data = await this.request(`/${encodeURIComponent(flowId)}/assets`, { method: 'POST', form });
+    return data?.validation_errors ?? [];
+  }
+
+  /** Publica el Flow: ya no se puede editar y se puede enviar a cualquier cliente. */
+  async publishFlow(flowId: string): Promise<void> {
+    await this.request(`/${encodeURIComponent(flowId)}/publish`, { method: 'POST' });
+  }
+
+  /** Deja de usarse: los mensajes ya enviados dejan de abrir el formulario. */
+  async deprecateFlow(flowId: string): Promise<void> {
+    await this.request(`/${encodeURIComponent(flowId)}/deprecate`, { method: 'POST' });
+  }
+
+  /** Borra un Flow en borrador (Meta no deja borrar los publicados). */
+  async deleteFlow(flowId: string): Promise<void> {
+    await this.request(`/${encodeURIComponent(flowId)}`, { method: 'DELETE' });
+  }
+
+  /** Estado del Flow en Meta (DRAFT, PUBLISHED, DEPRECATED, BLOCKED, THROTTLED), sus errores y el link de vista previa. */
+  flow(flowId: string): Promise<any> {
+    const fields = 'id,name,status,categories,validation_errors,preview.invalidate(false)';
+    return this.request(`/${encodeURIComponent(flowId)}?fields=${encodeURIComponent(fields)}`, { method: 'GET' });
+  }
+
   // ─── Números de la cuenta (productos) ─────────────────────────────────────
 
   /** Datos del número en Meta: teléfono visible, nombre verificado, calidad y estado. */
