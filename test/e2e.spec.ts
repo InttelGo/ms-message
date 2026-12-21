@@ -162,6 +162,14 @@ describe('ms-message (e2e)', () => {
       .post('/api/v1/message/webhook')
       .send({ object: 'whatsapp_business_account', entry: [{ id: 'waba', changes: [{ field: 'messages', value: { messaging_product: 'whatsapp', ...value } }] }] });
 
+  /** Pasa 3 h atrás los mensajes de asesores: ya no está atendiendo y el bot vuelve a contestar texto libre. */
+  const ageAdvisorMessages = () =>
+    mongo.db(DATABASE).collection('conversation').updateMany(
+      { 'messages.sender.is_client': false },
+      { $inc: { 'messages.$[m].timestamp': -3 * 60 * 60 * 1000 } },
+      { arrayFilters: [{ 'm.sender.is_client': false, 'm.sender.id': { $nin: ['bot', 'campaign'] } }] },
+    );
+
   const inbound = (id: string, text: string, extra: Record<string, unknown> = {}) =>
     webhook({
       contacts: [{ wa_id: WA_ID, profile: { name: 'Anita' } }],
@@ -388,6 +396,8 @@ describe('ms-message (e2e)', () => {
 
   it('arranca el flujo del bot con el regex y responde con botones', async () => {
     const actor = { 'X-User-Id': '7' };
+    // El asesor de la prueba anterior escribió hace segundos: se envejece para que el saludo arranque el menú.
+    await ageAdvisorMessages();
     // La siembra ya crea flujo_principal: la prueba arma el suyo.
     await mongo.db(DATABASE).collection('conversation_flows').deleteOne({ key: 'flujo_principal' });
     await request(app.getHttpServer()).post('/api/v1/message/auto-messages').set(actor).send({ key: 'menu_principal', title: 'Menú', content: '¡Hola! ¿En qué te ayudamos?' }).expect(201);
@@ -486,6 +496,18 @@ describe('ms-message (e2e)', () => {
     await inbound('wamid.in.agent.flow.2', 'Soporte', { type: 'interactive', text: undefined, interactive: { type: 'button_reply', button_reply: { id: 'soporte', title: 'Soporte' } } }).expect(200);
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(calls.filter((call) => call.path === '/graph/123/messages').slice(before)).toHaveLength(0);
+
+    // El cliente le contesta el saludo al asesor: el bot no arranca el menú, la respuesta es para el asesor.
+    await inbound('wamid.in.agent.flow.3', 'Buenos dias').expect(200);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(calls.filter((call) => call.path === '/graph/123/messages').slice(before)).toHaveLength(0);
+
+    // Pasado el tiempo de atención del asesor (BOT_ADVISOR_SILENCE_MINUTES), un saludo sí vuelve a abrir el menú.
+    await ageAdvisorMessages();
+    await inbound('wamid.in.agent.flow.4', 'Buenos dias').expect(200);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const later = await request(app.getHttpServer()).get(`/api/v1/message/flow-user-states/${WA_ID}`).expect(200);
+    expect(later.body.data).toMatchObject({ current_message_key: 'menu_principal', status: 'active' });
   });
 
   it('pide la cédula en pago y en soporte sin mezclar las ramas, y solo en el producto del flujo', async () => {

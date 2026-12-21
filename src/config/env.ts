@@ -71,6 +71,8 @@ export interface AppConfig {
     combopay_directory: string;
     combopay_base_url: string;
     bot_enabled: boolean;
+    /** Minutos desde el último mensaje de un asesor en que el bot no contesta texto libre (el asesor está atendiendo). */
+    advisor_silence_minutes: number;
     ticket_origin_id: number | null;
   };
   campaigns: {
@@ -136,6 +138,7 @@ export function readConfig(): AppConfig {
       combopay_directory: text('COMBOPAY_DIRECTORY', 'data/combopay'),
       combopay_base_url: url('COMBOPAY_BASE_URL', ''),
       bot_enabled: bool('BOT_ENABLED', true),
+      advisor_silence_minutes: Math.max(int('BOT_ADVISOR_SILENCE_MINUTES', 120), 0),
       ticket_origin_id: ticketOrigin > 0 ? ticketOrigin : null,
     },
     campaigns: {

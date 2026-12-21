@@ -145,6 +145,13 @@ export class BotService {
     }
     if (advisorClosed) return { handled: true, steps: [], via: 'advisor' };
 
+    // Un asesor le está escribiendo: lo que el cliente conteste es para el asesor. El bot no arranca el menú
+    // ("buenos días") ni mueve el flujo con texto libre; un botón sí, porque es una elección explícita.
+    if (!action_id && advisorAttending(history, Date.now(), this.config.chat.advisor_silence_minutes)) {
+      this.log.log(`Bot en silencio para ${waId}: un asesor está atendiendo la conversación`);
+      return { handled: false, steps: [], via: 'advisor_attending' };
+    }
+
     const flow = await this.flowFor(state, product);
     // Un flujo cerrado (el cliente pidió asesor) no sigue avanzando aunque el historial tenga mensajes del bot.
     const inFlow =
@@ -456,6 +463,23 @@ function firstText(...values: unknown[]): string | null {
 /** El cliente escribió la palabra "asesor" (o "asesora", "asesores"), sin importar tildes ni mayúsculas. */
 export function mentionsAdvisor(content: string): boolean {
   return /\basesor(a|es|as)?\b/.test(normalizeText(content));
+}
+
+/**
+ * Un asesor está atendiendo: el último mensaje que no es del cliente lo escribió una persona (no el bot, ni una
+ * campaña, ni una plantilla) hace menos de `minutes`. Si el bot habló después (p. ej. el cliente tocó un botón), no.
+ */
+export function advisorAttending(history: MessageDoc[], now: number, minutes: number): boolean {
+  if (minutes <= 0) return false;
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    const message = history[index];
+    if (message.type === 'redirection' || message.sender?.is_client) continue;
+    const id = String(message.sender?.id ?? '');
+    const byPerson = Boolean(id) && id !== BOT_SENDER.id && id !== 'campaign' && message.type !== 'template' && !message.bot_key;
+    if (!byPerson) return false;
+    return now - Number(message.timestamp) < minutes * 60_000;
+  }
+  return false;
 }
 
 function lastBotMessageKey(history: MessageDoc[]): string | null {
