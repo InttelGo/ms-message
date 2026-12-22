@@ -12,6 +12,7 @@ import { MongoService } from '../database/mongo.service';
 import { MetaClient } from '../integrations/meta.client';
 import { UserClient } from '../integrations/user.client';
 import { PaymentClient } from '../integrations/payment.client';
+import { PROCESS_ORIGINS, ProcessDataClient } from '../integrations/process-data.client';
 import { ProductsService } from '../products/products.service';
 import { SERVER_EVENTS } from '../realtime/events';
 import { RealtimeService } from '../realtime/realtime.service';
@@ -91,6 +92,8 @@ export function variableValue(variable: CampaignVariableDoc, recipient: Pick<Cam
   // Las llena PaymentClient.attach al armar los destinatarios (solo si la plantilla las usa).
   else if (variable.origin_type === 'build') value = pick((data as any).build, variable.origin_field);
   else if (variable.origin_type === 'transaction') value = pick((data as any).transaction, variable.origin_field);
+  // Las llena ProcessDataClient.attach: última instalación, ticket o tarea.
+  else if ((PROCESS_ORIGINS as readonly string[]).includes(variable.origin_type)) value = pick((data as any)[variable.origin_type], variable.origin_field);
   // Las envía otro sistema al mandar la plantilla (SendTemplateDto.values), p. ej. ms-pse con el comprobante de pago.
   else if (variable.origin_type === 'request') value = pick((data as any).request, variable.origin_field);
   return value ?? variable.default_value ?? '-';
@@ -144,6 +147,7 @@ export class CampaignsService {
     private readonly storage: MediaStorage,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
     private readonly payments: PaymentClient,
+    private readonly processes: ProcessDataClient,
   ) {}
 
   async list(query: PageQuery, filters?: SearchFilter[]): Promise<Page<CampaignDoc>> {
@@ -252,8 +256,9 @@ export class CampaignsService {
     const categories = await this.mongo.campaignCategories.find({ _id: { $in: current.category_ids }, delete_at: null }).toArray();
     const members = await this.audience.resolve(categories);
     if (members.length === 0) throw new BadRequest('Los servicios de las categorías no tienen teléfonos');
-    // Última factura y transacción de cada servicio, si la plantilla tiene variables de factura o transacción.
-    await this.payments.attach(members, await this.templates.variablesOf(template));
+    // Última factura, transacción, instalación, ticket y tarea de cada servicio, solo lo que use la plantilla.
+    const variables = await this.templates.variablesOf(template);
+    await Promise.all([this.payments.attach(members, variables), this.processes.attach(members, variables)]);
 
     const now = new Date();
     const operations: AnyBulkWriteOperation<CampaignRecipientDoc>[] = members.map((member) => ({
@@ -428,7 +433,7 @@ export class CampaignsService {
       if (!recipient) {
         const categories = await this.mongo.campaignCategories.find({ _id: { $in: campaign.category_ids }, delete_at: null }).toArray();
         recipient = await this.audience.sample(categories).catch(() => null);
-        if (recipient) await this.payments.attach([recipient], variables);
+        if (recipient) await Promise.all([this.payments.attach([recipient], variables), this.processes.attach([recipient], variables)]);
       }
     }
     const params = resolveParameters(variables, recipient ?? { data: {} }, null, template);

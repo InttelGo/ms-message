@@ -9,6 +9,7 @@ import { templateImagePath } from '../campaigns/templates.service';
 import type { CampaignTemplateDoc, CampaignVariableDoc, MessageDoc, SentTemplate } from '../database/documents';
 import { ServiceClient } from '../integrations/service.client';
 import { PaymentClient } from '../integrations/payment.client';
+import { ProcessDataClient } from '../integrations/process-data.client';
 import type { MessageType } from '../database/schemas';
 import { MongoService } from '../database/mongo.service';
 import { MetaClient } from '../integrations/meta.client';
@@ -36,6 +37,7 @@ export class OutboundService {
     private readonly services: ServiceClient,
     private readonly storage: MediaStorage,
     private readonly payments: PaymentClient,
+    private readonly processes: ProcessDataClient,
   ) {}
 
   async send(id: string, body: SendMessageDto, actorId: number): Promise<{ conversation: ConversationSummary; message: MessageDoc }> {
@@ -264,7 +266,7 @@ export class OutboundService {
 
   /**
    * Datos del destinatario para las variables: el servicio de la conversación (si lo tiene), su cliente y, si las
-   * variables lo piden, su última factura y transacción.
+   * variables lo piden, su última factura, transacción, instalación, ticket y tarea.
    */
   private async recipientData(conversation: ConversationSummary, variables: CampaignVariableDoc[]): Promise<Record<string, unknown>> {
     const data: Record<string, unknown> = { phone: conversation.phone, name: conversation.name ?? null };
@@ -278,7 +280,8 @@ export class OutboundService {
     } catch {
       // Sin ms-service las variables quedan con su valor por defecto.
     }
-    await this.payments.attach([{ service_id: conversation.service_id, data }], variables);
+    const recipients = [{ service_id: conversation.service_id, data }];
+    await Promise.all([this.payments.attach(recipients, variables), this.processes.attach(recipients, variables)]);
     return data;
   }
 

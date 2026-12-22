@@ -6,7 +6,7 @@
 export interface CampaignVariableSeed {
   name: string;
   /** Por defecto `service`. */
-  origin_type?: 'service' | 'request' | 'build' | 'transaction';
+  origin_type?: 'service' | 'request' | 'build' | 'transaction' | 'installation' | 'ticket' | 'work';
   origin_field: string;
   default_value: string | null;
   description: string;
@@ -47,6 +47,35 @@ export const CAMPAIGN_VARIABLES: CampaignVariableSeed[] = [
   { name: 'transaccion_factura', origin_type: 'transaction', origin_field: 'build_id', default_value: null, description: 'Número de la factura que generó la transacción' },
   { name: 'transaccion_pagador', origin_type: 'transaction', origin_field: 'payer_name', default_value: null, description: 'Nombre de quien realizó la última transacción' },
   { name: 'transaccion_pagador_documento', origin_type: 'transaction', origin_field: 'payer_identification', default_value: null, description: 'Documento de quien realizó la última transacción' },
+  // Última instalación del cliente (por cédula), último ticket y última tarea del servicio, en cualquier estado.
+  { name: 'instalacion_numero', origin_type: 'installation', origin_field: 'id', default_value: null, description: 'Número de la última instalación del cliente' },
+  { name: 'instalacion_estado', origin_type: 'installation', origin_field: 'status', default_value: null, description: 'Estado de la última instalación del cliente' },
+  { name: 'instalacion_fecha', origin_type: 'installation', origin_field: 'date', default_value: null, description: 'Fecha programada de la última instalación del cliente' },
+  { name: 'instalacion_hora', origin_type: 'installation', origin_field: 'time', default_value: null, description: 'Hora programada de la última instalación del cliente' },
+  { name: 'instalacion_tecnico', origin_type: 'installation', origin_field: 'technician', default_value: null, description: 'Técnico de la última instalación del cliente' },
+  { name: 'instalacion_auxiliar', origin_type: 'installation', origin_field: 'assistant', default_value: null, description: 'Auxiliar de la última instalación del cliente' },
+  { name: 'instalacion_direccion', origin_type: 'installation', origin_field: 'address', default_value: null, description: 'Dirección de la última instalación del cliente' },
+  { name: 'instalacion_complemento', origin_type: 'installation', origin_field: 'address_complement', default_value: null, description: 'Complemento de la dirección de la última instalación del cliente' },
+  { name: 'instalacion_fecha_documentos', origin_type: 'installation', origin_field: 'files_date', default_value: null, description: 'Fecha de documentos de la última instalación del cliente' },
+  { name: 'instalacion_creada', origin_type: 'installation', origin_field: 'created', default_value: null, description: 'Fecha de creación de la última instalación del cliente' },
+  { name: 'ticket_numero', origin_type: 'ticket', origin_field: 'id', default_value: null, description: 'Número del último ticket del servicio' },
+  { name: 'ticket_tipo', origin_type: 'ticket', origin_field: 'type', default_value: null, description: 'Tipo del último ticket del servicio' },
+  { name: 'ticket_estado', origin_type: 'ticket', origin_field: 'status', default_value: null, description: 'Estado del último ticket del servicio' },
+  { name: 'ticket_fecha', origin_type: 'ticket', origin_field: 'date', default_value: null, description: 'Fecha programada del último ticket del servicio' },
+  { name: 'ticket_hora', origin_type: 'ticket', origin_field: 'time', default_value: null, description: 'Hora programada del último ticket del servicio' },
+  { name: 'ticket_tecnico', origin_type: 'ticket', origin_field: 'technician', default_value: null, description: 'Técnico del último ticket del servicio' },
+  { name: 'ticket_auxiliar', origin_type: 'ticket', origin_field: 'assistant', default_value: null, description: 'Auxiliar del último ticket del servicio' },
+  { name: 'ticket_fecha_fin', origin_type: 'ticket', origin_field: 'end_date', default_value: null, description: 'Fecha de finalización del último ticket del servicio' },
+  { name: 'ticket_creado', origin_type: 'ticket', origin_field: 'created', default_value: null, description: 'Fecha de creación del último ticket del servicio' },
+  { name: 'tarea_numero', origin_type: 'work', origin_field: 'id', default_value: null, description: 'Número de la última tarea del servicio' },
+  { name: 'tarea_tipo', origin_type: 'work', origin_field: 'type', default_value: null, description: 'Tipo de la última tarea del servicio' },
+  { name: 'tarea_estado', origin_type: 'work', origin_field: 'status', default_value: null, description: 'Estado de la última tarea del servicio' },
+  { name: 'tarea_fecha', origin_type: 'work', origin_field: 'date', default_value: null, description: 'Fecha programada de la última tarea del servicio' },
+  { name: 'tarea_hora', origin_type: 'work', origin_field: 'time', default_value: null, description: 'Hora programada de la última tarea del servicio' },
+  { name: 'tarea_tecnico', origin_type: 'work', origin_field: 'technician', default_value: null, description: 'Técnico de la última tarea del servicio' },
+  { name: 'tarea_auxiliar', origin_type: 'work', origin_field: 'assistant', default_value: null, description: 'Auxiliar de la última tarea del servicio' },
+  { name: 'tarea_fecha_fin', origin_type: 'work', origin_field: 'end_date', default_value: null, description: 'Fecha de finalización de la última tarea del servicio' },
+  { name: 'tarea_creada', origin_type: 'work', origin_field: 'created', default_value: null, description: 'Fecha de creación de la última tarea del servicio' },
   // Las manda ms-pse con el comprobante de un pago PSE (plantilla comprobante_pago), por nombre (values).
   { name: 'comprobante_nombre', origin_type: 'request', origin_field: 'payer_name', default_value: 'Ana María Pérez', description: 'Nombre de quien realizó la transacción PSE (lo envía ms-pse)' },
   { name: 'comprobante_identificacion', origin_type: 'request', origin_field: 'identification', default_value: 'CC 1001234567', description: 'Documento de quien realizó la transacción PSE' },
