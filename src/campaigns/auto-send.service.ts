@@ -11,12 +11,12 @@ import { firstMobile } from '../integrations/phone';
 import { processSnapshot } from '../integrations/process-data.client';
 import { UserClient } from '../integrations/user.client';
 import { CampaignsService } from './campaigns.service';
-import { TemplatesService } from './templates.service';
+import { IN_REVIEW_STATUSES, TemplatesService } from './templates.service';
 
 const EVENT: TemplateEvent = 'installation_finished';
 const isFlow = (button: { type: string }) => String(button.type).toUpperCase() === 'FLOW';
 
-/** Plantillas que se envían solas cuando pasa algo en un proceso. Hoy: el técnico finaliza la instalación. */
+/** Plantillas de un proceso: las que salen solas (hoy, cuando el técnico finaliza la instalación) y las enviadas a mano desde él. */
 @Injectable()
 export class AutoSendService {
   private readonly log = new Logger(AutoSendService.name);
@@ -57,43 +57,15 @@ export class AutoSendService {
     if (!template) return { sent: false, reason: 'Ninguna plantilla se envía al finalizar la instalación' };
     if (!(await this.claim(template, installationId, actorId))) return { sent: false, reason: 'Ya se le envió por esta instalación' };
     try {
+      // Recién editada: Meta pudo aprobarla ya, sin esperar la revisión periódica.
+      if (IN_REVIEW_STATUSES.includes(template.status)) await this.templates.refreshInReview(template._id);
       const row = await this.installations.detail(installationId);
       const name = String(row?.full_name ?? '').trim() || null;
       const phone = firstMobile(row?.phones);
       await this.save(installationId, { name, phone });
       if (!phone) throw new BadRequest('La instalación no tiene un celular registrado');
-      const users = await this.users.findByIds([row.operator_by, row.assistant_by]);
-      const installation = processSnapshot(
-        'installation',
-        { ...row, status: row.status?.description ?? null },
-        (id) => (id ? (users.get(id)?.full_name ?? null) : null),
-      );
-      // El servicio puede no existir todavía: lo que se sabe de él sale de la instalación.
-      const service = {
-        client: { full_name: name, identification: row.identification ?? null },
-        address: row.address ?? null,
-        complement: row.address_complement ?? null,
-        mac: row.mac ?? null,
-        type: row.type?.description ?? null,
-        plan: row.plan ? { megas: row.plan.megas, type: row.plan.type } : null,
-      };
-      const flows = (template.buttons ?? []).flatMap((button, index) =>
-        isFlow(button) && button.form_id ? [{ index, form_id: button.form_id, token: newFlowToken(button.form_id) }] : [],
-      );
-      const sent = await this.campaigns.sendDirect({ template: template._id.toHexString(), phone }, actorId, {
-        data: { name, phone, installation, service },
-        flow_tokens: Object.fromEntries(flows.map((flow) => [flow.index, flow.token])),
-      });
+      const sent = await this.deliver(template, installationId, row, phone, actorId);
       await this.save(installationId, { status: 'SENT', message_id: sent.message_id });
-      for (const flow of flows) {
-        await this.forms
-          .registerSent(
-            { form_id: flow.form_id, flow_token: flow.token, phone: sent.to, product_id: sent.product_id, target_id: installationId, target_label: name, message_id: sent.message_id },
-            'installation',
-            actorId,
-          )
-          .catch((error) => this.log.warn(`Formulario de la instalación ${installationId}: ${error.message}`));
-      }
       return { sent: true, message_id: sent.message_id };
     } catch (error) {
       const reason = String(error?.message ?? error).slice(0, 500);
@@ -101,6 +73,55 @@ export class AutoSendService {
       await this.save(installationId, { status: 'FAILED', error: reason });
       return { sent: false, reason };
     }
+  }
+
+  /**
+   * Enviada a mano desde la instalación. No cuenta como el envío automático. El formulario queda en esa instalación
+   * aunque sea de otro tipo: es la que eligió quien lo envía.
+   */
+  async sendToInstallation(id: string, installationId: number, phone: string, actorId: number): Promise<{ message_id: string; to: string }> {
+    const template = await this.templates.get(id);
+    await this.ensureSendable(template);
+    const sent = await this.deliver(template, installationId, await this.installations.detail(installationId), phone, actorId, true);
+    return { message_id: sent.message_id, to: sent.to };
+  }
+
+  /** Llena la plantilla con los datos de la instalación, la envía y deja sus formularios asociados a ella. */
+  private async deliver(template: CampaignTemplateDoc, installationId: number, row: any, phone: string, actorId: number, anyForm = false) {
+    const name = String(row?.full_name ?? '').trim() || null;
+    const users = await this.users.findByIds([row.operator_by, row.assistant_by]);
+    const installation = processSnapshot(
+      'installation',
+      { ...row, status: row.status?.description ?? null },
+      (id) => (id ? (users.get(id)?.full_name ?? null) : null),
+    );
+    // El servicio puede no existir todavía: lo que se sabe de él sale de la instalación.
+    const service = {
+      client: { full_name: name, identification: row.identification ?? null },
+      address: row.address ?? null,
+      complement: row.address_complement ?? null,
+      mac: row.mac ?? null,
+      type: row.type?.description ?? null,
+      plan: row.plan ? { megas: row.plan.megas, type: row.plan.type } : null,
+    };
+    const flows = (template.buttons ?? []).flatMap((button, index) =>
+      isFlow(button) && button.form_id ? [{ index, form_id: button.form_id, token: newFlowToken(button.form_id) }] : [],
+    );
+    const sent = await this.campaigns.sendDirect({ template: template._id.toHexString(), phone }, actorId, {
+      data: { name, phone, installation, service },
+      flow_tokens: Object.fromEntries(flows.map((flow) => [flow.index, flow.token])),
+    });
+    for (const flow of flows) {
+      await this.forms
+        .registerSent(
+          { form_id: flow.form_id, flow_token: flow.token, phone: sent.to, product_id: sent.product_id, target_id: installationId, target_label: name, message_id: sent.message_id },
+          'installation',
+          actorId,
+          anyForm,
+        )
+        .catch((error) => this.log.warn(`Formulario de la instalación ${installationId}: ${error.message}`));
+    }
+    return sent;
   }
 
   /** Aparta el envío antes de hacerlo (índice único por momento y proceso). Falso si ya salió o está saliendo. */
@@ -129,7 +150,7 @@ export class AutoSendService {
   private async ensureSendable(template: Awaited<ReturnType<TemplatesService['get']>>): Promise<void> {
     if (template.status !== 'APPROVED') throw new BadRequest('Meta todavía no ha aprobado la plantilla');
     const header = String(template.header_type ?? 'NONE').toUpperCase();
-    if (!['NONE', 'TEXT', 'IMAGE'].includes(header)) throw new BadRequest('Las plantillas con documento o video no se pueden enviar solas');
+    if (!['NONE', 'TEXT', 'IMAGE'].includes(header)) throw new BadRequest('Las plantillas con documento o video no se pueden enviar desde la instalación');
     if (header === 'IMAGE' && !template.header_image) throw new BadRequest('Sube primero la imagen del encabezado');
     const external = template.variables.filter((variable) => variable.origin_type === 'request');
     if (external.length) throw new BadRequest(`Usa variables que envía otro sistema: ${external.map((variable) => variable.name).join(', ')}`);

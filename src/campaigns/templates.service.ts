@@ -20,6 +20,23 @@ import { FLOW_SCREEN } from '../forms/flow-json';
 /** Estados de Meta en los que la plantilla sigue en revisión (la revisa TemplateStatusWorker). */
 export const IN_REVIEW_STATUSES = ['PENDING', 'IN_APPEAL'];
 
+/** Estados en que Meta deja editar el contenido de una plantilla que ya tiene (las rechazadas van por `submit`). */
+const EDITABLE_IN_META = ['APPROVED', 'PAUSED'];
+const KNOWN_COMPONENTS = ['HEADER', 'BODY', 'FOOTER', 'BUTTONS'];
+const KNOWN_BUTTONS = ['QUICK_REPLY', 'URL', 'PHONE_NUMBER', 'FLOW'];
+
+/** Lo que revisa Meta de una plantilla, para saber si cambió (las variables no cuentan). */
+function contentOf(template: CampaignTemplateDoc): string {
+  return JSON.stringify([
+    template.category,
+    template.header_type ?? 'NONE',
+    template.header_type === 'TEXT' ? template.header_text || null : null,
+    template.body_text,
+    template.footer_text || null,
+    (template.buttons ?? []).map((button) => [String(button.type).toUpperCase(), button.text, button.url || null, button.phone_number || null, button.flow_id || null]),
+  ]);
+}
+
 /** Encabezados que se pueden enviar en campañas (texto o imagen). */
 export function sendableHeader(headerType: string | null | undefined): boolean {
   return (SENDABLE_HEADER_TYPES as readonly string[]).includes(String(headerType ?? 'NONE').toUpperCase());
@@ -74,7 +91,7 @@ export class TemplatesService {
   }
 
   /** Solo las aprobadas con encabezado de texto, imagen o sin encabezado: son las que se pueden enviar. */
-  async select(): Promise<{ items: { value: string; label: string; language: string; parameters: number; header_type: string; has_image: boolean }[] }> {
+  async select(): Promise<{ items: { value: string; label: string; language: string; parameters: number; header_type: string; has_image: boolean; has_form: boolean; auto_send: string | null }[] }> {
     const rows = await this.mongo.campaignTemplates
       .find({ ...ALIVE, status: 'APPROVED', header_type: { $in: [...SENDABLE_HEADER_TYPES] } })
       .sort({ name: 1 })
@@ -87,6 +104,8 @@ export class TemplatesService {
         parameters: countParameters(row.body_text),
         header_type: row.header_type,
         has_image: Boolean(row.header_image),
+        has_form: (row.buttons ?? []).some((button) => String(button.type).toUpperCase() === 'FLOW'),
+        auto_send: row.auto_send ?? null,
       })),
     };
   }
@@ -190,11 +209,15 @@ export class TemplatesService {
     return this.get(insertedId);
   }
 
-  /** Una plantilla aprobada en Meta solo admite cambiar sus variables (el texto lo revisa Meta). */
+  /**
+   * Aprobada o pausada: si cambia el contenido se edita primero en Meta y solo se guarda si Meta lo acepta (lo que se
+   * envía siempre es lo de Meta). En revisión o deshabilitada solo se cambian sus variables.
+   */
   async update(id: string, body: UpdateTemplateDto, actorId: number) {
     const current = await this.get(id);
     const changes: Partial<CampaignTemplateDoc> = {};
-    const locked = current.status !== 'LOCAL' && current.status !== 'REJECTED';
+    const editable = EDITABLE_IN_META.includes(current.status);
+    const locked = !editable && current.status !== 'LOCAL' && current.status !== 'REJECTED';
     const textual = ['category', 'header_type', 'header_text', 'body_text', 'footer_text', 'buttons'] as const;
     if (locked && textual.some((field) => body[field] !== undefined)) {
       throw new Conflict(`La plantilla está ${current.status} en Meta: solo se pueden cambiar sus variables`);
@@ -210,6 +233,9 @@ export class TemplatesService {
     if (body.buttons !== undefined) changes.buttons = await this.withFlows(body.buttons);
     if (body.variable_ids !== undefined) changes.variable_ids = await this.variableIds(body.variable_ids);
     if (Object.keys(changes).length === 0) throw new BadRequest('No hay campos por actualizar');
+    if (editable && contentOf({ ...current, ...changes }) !== contentOf(current)) {
+      Object.assign(changes, await this.editInMeta(current, changes));
+    }
     await this.mongo.campaignTemplates.updateOne({ _id: current._id }, { $set: { ...changes, update_at: new Date(), update_by: actorId } });
     if (changes.header_image === null) await this.storage.remove(current.header_image);
     return this.get(id);
@@ -223,12 +249,65 @@ export class TemplatesService {
     return { message: `Plantilla ${current.name} eliminada` };
   }
 
+  /** Edita en Meta una plantilla aprobada o pausada. Devuelve el estado en que quedó. */
+  private async editInMeta(current: CampaignTemplateDoc, changes: Partial<CampaignTemplateDoc>): Promise<Partial<CampaignTemplateDoc>> {
+    const next = { ...current, ...changes };
+    if (!current.meta_template_id) throw new Conflict('No se sabe cuál es en Meta: pulsa "Traer de Meta" en Plantillas y vuelve a intentar');
+    if (next.category !== current.category) throw new Conflict('Meta no deja cambiar la categoría de una plantilla aprobada');
+    if (next.header_type === 'IMAGE' && current.header_type !== 'IMAGE') {
+      throw new BadRequest('A una plantilla aprobada no se le puede poner imagen desde aquí: crea otra plantilla');
+    }
+    const running = await this.mongo.campaigns.countDocuments({ template_id: current._id, delete_at: null, status: 'running' });
+    if (running > 0) throw new Conflict('Hay una campaña enviándose con esta plantilla: espera a que termine o páusala');
+    // Meta borra lo que no se mande: no se tocan plantillas con partes que aquí no se guardan.
+    const types = await this.meta.templateComponentTypes(current.meta_template_id);
+    if (types.some((type) => !KNOWN_COMPONENTS.includes(type)) || (next.buttons ?? []).some((button) => !KNOWN_BUTTONS.includes(String(button.type).toUpperCase()))) {
+      throw new Conflict('La plantilla tiene partes que App no maneja y se perderían al editarla: edítala en WhatsApp Manager');
+    }
+    const variables = await this.variablesOf(next);
+    await this.meta.editTemplate(current.meta_template_id, { components: await this.components({ ...next, variables }) });
+    // La revisión puede ser inmediata o quedar pendiente; si Meta no dice, se toma como en revisión.
+    const remote = await this.meta.template(current.meta_template_id).catch(() => null);
+    const status = String(remote?.status ?? 'PENDING').toUpperCase();
+    return { status, rejection_reason: remote?.rejected_reason && remote.rejected_reason !== 'NONE' ? String(remote.rejected_reason) : null };
+  }
+
   /** Envía la plantilla a revisión de Meta. Con encabezado de imagen sube antes la imagen guardada como ejemplo. */
   async submit(id: string, actorId: number) {
     const template = await this.get(id);
     if (!['LOCAL', 'REJECTED'].includes(template.status)) {
       throw new Conflict(`La plantilla ya está en Meta (${template.status})`);
     }
+    const components = await this.components(template);
+    // Rechazada que ya existe en Meta: se corrige esa misma (crear otra con el mismo nombre daría error).
+    const existing = template.status === 'REJECTED' ? template.meta_template_id : null;
+    let result: any;
+    if (existing) {
+      await this.meta.editTemplate(existing, { category: template.category, components });
+      result = { ...(await this.meta.template(existing).catch(() => null)), id: existing };
+      // Recién editada puede seguir figurando el rechazo anterior: queda en revisión hasta que Meta responda.
+      if (String(result.status ?? '').toUpperCase() === 'REJECTED') result.status = 'PENDING';
+    } else {
+      result = await this.meta.createTemplate({ name: template.name, language: template.language, category: template.category, components }, await this.wabaId());
+    }
+    await this.mongo.campaignTemplates.updateOne(
+      { _id: template._id },
+      {
+        $set: {
+          meta_template_id: result?.id ? String(result.id) : null,
+          status: String(result?.status ?? 'PENDING').toUpperCase(),
+          category: String(result?.category ?? template.category).toUpperCase(),
+          rejection_reason: null,
+          update_at: new Date(),
+          update_by: actorId,
+        },
+      },
+    );
+    return this.get(id);
+  }
+
+  /** Componentes de la plantilla como los pide Meta, con sus ejemplos. */
+  private async components(template: CampaignTemplateDoc & { variables: CampaignVariableDoc[] }): Promise<unknown[]> {
     // DOCUMENT no sirve en campañas, pero sí en envíos directos (contrato de la venta): va con un PDF de ejemplo.
     if (!sendableHeader(template.header_type) && template.header_type !== 'DOCUMENT') {
       throw new BadRequest('Solo se envían a revisión plantillas sin encabezado, con texto, con imagen o con documento');
@@ -276,21 +355,7 @@ export class TemplatesService {
         })),
       });
     }
-    const result = await this.meta.createTemplate({ name: template.name, language: template.language, category: template.category, components }, await this.wabaId());
-    await this.mongo.campaignTemplates.updateOne(
-      { _id: template._id },
-      {
-        $set: {
-          meta_template_id: result?.id ? String(result.id) : null,
-          status: String(result?.status ?? 'PENDING').toUpperCase(),
-          category: String(result?.category ?? template.category).toUpperCase(),
-          rejection_reason: null,
-          update_at: new Date(),
-          update_by: actorId,
-        },
-      },
-    );
-    return this.get(id);
+    return components;
   }
 
   /**
@@ -298,9 +363,9 @@ export class TemplatesService {
    * (APPROVED, REJECTED con su motivo…). Por id de Meta; si no lo tiene, la busca por nombre e idioma.
    * Lo llama TemplateStatusWorker cada TEMPLATE_STATUS_INTERVAL_MS. Solo toca el estado, no los textos.
    */
-  async refreshInReview(): Promise<{ checked: number; changed: { name: string; language: string; from: string; to: string }[]; failed: number }> {
+  async refreshInReview(only?: ObjectId): Promise<{ checked: number; changed: { name: string; language: string; from: string; to: string }[]; failed: number }> {
     const pending = await this.mongo.campaignTemplates
-      .find({ status: { $in: IN_REVIEW_STATUSES }, delete_at: null })
+      .find({ status: { $in: IN_REVIEW_STATUSES }, delete_at: null, ...(only ? { _id: only } : {}) })
       .toArray();
     const changed: { name: string; language: string; from: string; to: string }[] = [];
     let failed = 0;

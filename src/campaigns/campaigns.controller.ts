@@ -14,6 +14,7 @@ import {
   CreateCategoryDto,
   CreateTemplateDto,
   SendTemplateDto,
+  SendToInstallationDto,
   CreateVariableDto,
   ImportCategoryQuery,
   UpdateCampaignDto,
@@ -46,6 +47,13 @@ export class TemplatesController {
   @Put(':id/auto-send')
   configureAutoSend(@Param('id') id: string, @Body() body: AutoSendDto, @ActorId() actorId: number) {
     return this.autoSend.configure(id, body.event ?? null, actorId);
+  }
+
+  /** Desde la instalación en App: la plantilla elegida, al número elegido, con los datos de esa instalación. */
+  @Post(':id/send-installation')
+  @HttpCode(200)
+  sendToInstallation(@Param('id') id: string, @Body() body: SendToInstallationDto, @ActorId() actorId: number) {
+    return this.autoSend.sendToInstallation(id, body.installation_id, body.phone, actorId);
   }
 
   @Get(':id/auto-sends')

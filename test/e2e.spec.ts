@@ -147,6 +147,15 @@ function stub(req: IncomingMessage, res: ServerResponse, raw: string): void {
       ],
     });
   }
+  // Plantilla 888: se edita en Meta; "prohibido" lo rechaza y la 889 tiene un carrusel.
+  if (url.pathname === '/graph/888' && req.method === 'POST') {
+    if (JSON.stringify(body).includes('prohibido')) return json(400, { error: { message: 'Límite de ediciones', code: 100 } });
+    return json(200, { success: true });
+  }
+  if ((url.pathname === '/graph/888' || url.pathname === '/graph/889') && req.method === 'GET') {
+    if (url.searchParams.get('fields') === 'components') return json(200, { components: [{ type: 'BODY' }, ...(url.pathname.endsWith('889') ? [{ type: 'CAROUSEL' }] : [])] });
+    return json(200, { id: '888', name: 'editable', language: 'es', status: 'PENDING', category: 'UTILITY' });
+  }
   // WhatsApp Flows (formularios) en la Graph API.
   if (url.pathname === '/graph/waba/flows' && req.method === 'POST') return json(200, { id: 'flow-1' });
   if (url.pathname === '/graph/flow-1/assets' && req.method === 'POST') return json(200, { success: true, validation_errors: [] });
@@ -742,8 +751,12 @@ describe('ms-message (e2e)', () => {
       .set(actor)
       .send({ variable_ids: [name.body.data.id, code.body.data.id] })
       .expect(200);
+    // Mientras Meta la revisa no se edita el texto.
+    const setStatus = (status: string) => mongo.db(DATABASE).collection('campaign_templates').updateOne({ _id: new ObjectId(templateId) }, { $set: { status } });
+    await setStatus('PENDING');
     const locked = await request(app.getHttpServer()).put(`/api/v1/message/campaigns/templates/${templateId}`).set(actor).send({ body_text: 'otro' });
     expect(locked.status).toBe(409);
+    await setStatus('APPROVED');
 
     // Solo teléfonos de servicios: los sueltos se rechazan.
     const loose = await request(app.getHttpServer())
@@ -1420,6 +1433,22 @@ describe('ms-message (e2e)', () => {
     const token = button.parameters[0].action.flow_token;
     expect(await db.collection('whatsapp_form_responses').findOne({ flow_token: token })).toMatchObject({ status: 'SENT', target_type: 'installation', target_id: 90, target_label: 'Rosa Gil' });
 
+    // A mano desde la instalación: al número elegido, aunque la automática ya haya salido, y sin contar como ella.
+    const byHand = (body: Record<string, unknown>, template = id) => request(server).post(`${base}/${template}/send-installation`).set(actor).send(body);
+    expect((await byHand({ installation_id: 90, phone: 'abc' })).status).toBe(400);
+    const select = (await request(server).get(`${base}/select`).expect(200)).body.data.items;
+    expect(select.find((item: any) => item.value === id)).toMatchObject({ has_form: true, auto_send: 'installation_finished' });
+    expect((await byHand({ installation_id: 90, phone: '3009998877' }).expect(200)).body.data.to).toBe('573009998877');
+    const manual = calls.filter((call) => /messages$/.test(call.path) && call.body?.template?.name === 'encuesta_instalacion').pop()!.body;
+    expect(manual.template.components[0].parameters[0].text).toBe('Rosa Gil');
+    const manualToken = manual.template.components[1].parameters[0].action.flow_token;
+    expect(manualToken).not.toBe(token);
+    expect(await db.collection('whatsapp_form_responses').findOne({ flow_token: manualToken })).toMatchObject({ target_type: 'installation', target_id: 90, phone: '573009998877' });
+    expect(await db.collection('template_auto_sends').countDocuments({ target_id: 90 })).toBe(1);
+    await db.collection('whatsapp_forms').updateOne({ _id: form!._id }, { $set: { status: 'DRAFT' } });
+    expect((await byHand({ installation_id: 90, phone: '3009998877' })).status).toBe(400);
+    await db.collection('whatsapp_forms').updateOne({ _id: form!._id }, { $set: { status: 'PUBLISHED' } });
+
     // Sin celular: queda la falla a la vista y se puede reintentar.
     expect(await finished(91)).toMatchObject({ sent: false, reason: 'La instalación no tiene un celular registrado' });
     expect(await finished(91)).toMatchObject({ sent: false, reason: 'La instalación no tiene un celular registrado' });
@@ -1432,6 +1461,41 @@ describe('ms-message (e2e)', () => {
     expect(await db.collection('campaign_templates').countDocuments({ auto_send: 'installation_finished' })).toBe(1);
     await choose(null, other!._id.toHexString()).expect(200);
     expect(await db.collection('campaign_templates').countDocuments({ auto_send: 'installation_finished' })).toBe(0);
+  });
+
+  it('edita una plantilla aprobada: solo se guarda si Meta la acepta', async () => {
+    const templates = mongo.db(DATABASE).collection('campaign_templates');
+    const actor = { 'X-User-Id': '7' };
+    const base = '/api/v1/message/campaigns/templates';
+    const created = await request(app.getHttpServer()).post(base).set(actor).send({ name: 'editable', category: 'UTILITY', body_text: 'Hola', footer_text: 'Inttelgo' }).expect(201);
+    const _id = new ObjectId(created.body.data.id as string);
+    await templates.updateOne({ _id }, { $set: { status: 'APPROVED', meta_template_id: '888' } });
+    const edit = (body: Record<string, unknown>) => request(app.getHttpServer()).put(`${base}/${_id.toHexString()}`).set(actor).send(body);
+    const edits = () => calls.filter((call) => call.path === '/graph/888' && call.method === 'POST');
+
+    // Mismo texto: no gasta la edición del día.
+    await edit({ body_text: 'Hola', footer_text: 'Inttelgo', variable_ids: [] }).expect(200);
+    expect(edits()).toHaveLength(0);
+    // Categoría, imagen nueva o rechazo de Meta: no cambia nada aquí.
+    expect((await edit({ category: 'MARKETING' })).status).toBe(409);
+    expect((await edit({ header_type: 'IMAGE' })).status).toBe(400);
+    expect((await edit({ body_text: 'prohibido' })).status).toBeGreaterThanOrEqual(400);
+    expect(await templates.findOne({ _id })).toMatchObject({ body_text: 'Hola', status: 'APPROVED' });
+    // Con partes que App no guarda no se edita: Meta las borraría.
+    await templates.updateOne({ _id }, { $set: { meta_template_id: '889' } });
+    expect((await edit({ body_text: 'Hola de nuevo' })).status).toBe(409);
+    await templates.updateOne({ _id }, { $set: { meta_template_id: '888' } });
+
+    const saved = await edit({ body_text: 'Hola de nuevo' }).expect(200);
+    expect(saved.body.data).toMatchObject({ body_text: 'Hola de nuevo', footer_text: 'Inttelgo', status: 'PENDING' });
+    expect(edits().pop()?.body).toEqual({ components: [{ type: 'BODY', text: 'Hola de nuevo' }, { type: 'FOOTER', text: 'Inttelgo' }] });
+
+    // Rechazada: se corrige la misma en Meta, no se crea otra.
+    await templates.updateOne({ _id }, { $set: { status: 'REJECTED' } });
+    await edit({ body_text: 'Corregida' }).expect(200);
+    await request(app.getHttpServer()).post(`${base}/${_id.toHexString()}/submit`).set(actor).expect(200);
+    expect(edits().pop()?.body).toMatchObject({ category: 'UTILITY', components: [{ type: 'BODY', text: 'Corregida' }, { type: 'FOOTER' }] });
+    expect(await templates.findOne({ _id })).toMatchObject({ status: 'PENDING', meta_template_id: '888' });
   });
 
   it('responde los errores con el sobre estándar', async () => {

@@ -414,9 +414,9 @@ export class FormsService {
    * Deja registrado un formulario que salió en el botón de una plantilla, con su proceso: así la respuesta queda en ese
    * mismo proceso y no hay que buscarlo por cédula.
    */
-  async registerSent(sent: { form_id: string; flow_token: string; phone: string; product_id: ObjectId | null; target_id: number; target_label: string | null; message_id: string }, targetType: FormTargetType, actorId: number): Promise<void> {
+  async registerSent(sent: { form_id: string; flow_token: string; phone: string; product_id: ObjectId | null; target_id: number; target_label: string | null; message_id: string }, targetType: FormTargetType, actorId: number, anyForm = false): Promise<void> {
     const form = await this.raw(sent.form_id);
-    if (form.target_type !== targetType) return;
+    if (!anyForm && form.target_type !== targetType) return;
     const now = new Date();
     await this.mongo.whatsappFormResponses.insertOne({
       ...sent,

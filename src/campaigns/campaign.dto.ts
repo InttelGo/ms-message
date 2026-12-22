@@ -326,6 +326,16 @@ export class AutoSendDto {
   event?: (typeof TEMPLATE_EVENTS)[number] | null;
 }
 
+export class SendToInstallationDto {
+  @IsInt()
+  @Min(1)
+  installation_id: number;
+
+  @IsString()
+  @Matches(/^\+?\d{7,15}$/, { message: 'phone debe ser un número de teléfono' })
+  phone: string;
+}
+
 export class InstallationFinishedDto {
   @IsInt()
   @Min(1)

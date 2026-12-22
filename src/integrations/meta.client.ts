@@ -208,6 +208,20 @@ export class MetaClient {
     return this.request(`/${this.wabaId(wabaId)}/message_templates`, { method: 'POST', json: body });
   }
 
+  /**
+   * Edita una plantilla que ya está en Meta (APPROVED, REJECTED o PAUSED). Reemplaza todos los componentes. Aprobada:
+   * una edición por día y diez en 30 días, y sin cambiar la categoría.
+   */
+  async editTemplate(templateId: string, body: Record<string, unknown>): Promise<void> {
+    await this.request(`/${encodeURIComponent(templateId)}`, { method: 'POST', json: body });
+  }
+
+  /** Tipos de componentes que tiene la plantilla en Meta (BODY, BUTTONS, CAROUSEL…). */
+  async templateComponentTypes(templateId: string): Promise<string[]> {
+    const data = await this.request(`/${encodeURIComponent(templateId)}?fields=components`, { method: 'GET' });
+    return (data?.components ?? []).map((component: any) => String(component?.type ?? '').toUpperCase());
+  }
+
   // ─── WhatsApp Flows (formularios) ─────────────────────────────────────────
 
   /** Crea el Flow (borrador, sin JSON) en la cuenta. Devuelve su id. */

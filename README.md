@@ -446,7 +446,7 @@ Conversaciones: `GET /conversations` y `GET /conversations/status` aceptan `prod
 | Método | Ruta | Resumen |
 | --- | --- | --- |
 | `GET` | `/`, `POST /search` | listar / buscar (`name`, `language`, `category`, `status`, `header_type`, `body_text`, `meta_template_id`) |
-| `GET` | `/select` | aprobadas con encabezado `NONE`, `TEXT` o `IMAGE`: `{ value, label, language, parameters, header_type, has_image }` |
+| `GET` | `/select` | aprobadas con encabezado `NONE`, `TEXT` o `IMAGE`: `{ value, label, language, parameters, header_type, has_image, has_form, auto_send }` |
 | `GET` | `/{id}/preview` | cómo se verá: `{ header: { type, text? , image_url?, source? }, body, footer, buttons }` con los valores por defecto de las variables |
 | `POST` | `/{id}/header-image` | guarda la imagen del encabezado (multipart `file`, JPG/PNG ≤ 5 MB; solo `header_type: IMAGE`) |
 | `GET` / `DELETE` | `/{id}/header-image` | ver (binario) / quitar la imagen guardada |
@@ -455,6 +455,7 @@ Conversaciones: `GET /conversations` y `GET /conversations/status` aceptan `prod
 | `POST` | `/` | crear local (`status: "LOCAL"`) |
 | `POST` | `/{id}/submit` | enviar a revisión de Meta (`PENDING`). Con encabezado de imagen exige la imagen guardada y `META_APP_ID`. Los botones URL con `{{1}}` llevan su `example` (Meta lo exige) |
 | `POST` | `/send` | envía una plantilla `APPROVED` a **un solo número** con los valores que llegan (sin grupos ni variables). Body: `template` (id o nombre), `language?`, `phone`, `header?: string[]`, `body?: string[]`, `buttons?: { "<índice del botón>": "valor" }`, `product_id?`. `X-User-Id` obligatorio. Faltan valores, sin aprobar o teléfono inválido: `400`; Meta lo rechaza: `502`. Un valor vacío va como `-`. Queda en el chat del cliente; si nunca ha escrito, se crea la conversación. Responde `{ message_id, to, template }`. Lo usa ms-verification para mandar el enlace de verificación |
+| `POST` | `/{id}/send-installation` | envía la plantilla aprobada a `phone` con los datos de `installation_id`; si lleva botón de formulario, la respuesta queda en esa instalación. No cuenta como el envío automático |
 | `PUT` | `/{id}` | aprobada o pendiente: solo `variable_ids` |
 | `DELETE` | `/{id}` | `409` si una campaña en curso la usa |
 
