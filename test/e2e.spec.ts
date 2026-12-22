@@ -162,6 +162,11 @@ function stub(req: IncomingMessage, res: ServerResponse, raw: string): void {
     const found = (body?.identifications ?? []).includes('1032456789') ? [{ id: 77, identification: '1032456789' }] : [];
     return json(200, { success: true, data: found });
   }
+  // La 77 es la que el técnico finalizó.
+  if (url.pathname === '/api/v1/installation/search' && req.method === 'POST') {
+    const found = body?.filters?.[0]?.value === '1032456789' ? [{ id: 77, identification: '1032456789', full_name: 'Ana Pérez' }] : [];
+    return json(200, { success: true, data: { installations: found, total: found.length } });
+  }
   if (url.pathname === '/api/v1/installation/77/observations' && req.method === 'POST') {
     return json(201, { success: true, data: { id: 1 } });
   }
@@ -1318,7 +1323,7 @@ describe('ms-message (e2e)', () => {
     expect(texts[0]).toBe('🎁 Al responder recibes una promoción o descuento');
     expect(texts).toContain('¿Cómo calificarías la instalación realizada por el técnico?');
 
-    await request(server).put(`${forms}/${form.id}`).set('X-User-Id', '7').send({ benefit_type: 'discount', benefit_text: '10% en tu próxima factura' }).expect(200);
+    await request(server).put(`${forms}/${form.id}`).set('X-User-Id', '7').send({ benefit_type: 'discount', benefit_text: '10% en tu próxima factura', send_text: 'Mensaje guardado', send_button: 'Responder' }).expect(200);
     await request(server).post(`${forms}/${form.id}/submit`).set('X-User-Id', '7').expect(200);
     const sent = await request(server)
       .post(`${forms}/${form.id}/send`)
@@ -1327,6 +1332,12 @@ describe('ms-message (e2e)', () => {
       .expect(200);
     const invitation = calls.filter((call) => /messages$/.test(call.path) && call.body?.interactive?.type === 'flow').pop()?.body;
     expect(invitation.interactive.body.text).toBe('Hola\n\n🎁 *Al responder recibes un descuento: 10% en tu próxima factura*');
+
+    // Sin escribir mensaje sale el que quedó guardado en el formulario.
+    await request(server).post(`${forms}/${form.id}/send`).set('X-User-Id', '7').send({ phone: WA_ID }).expect(200);
+    const saved = calls.filter((call) => /messages$/.test(call.path) && call.body?.interactive?.type === 'flow').pop()?.body;
+    expect(saved.interactive.body.text).toMatch(/^Mensaje guardado\n\n🎁/);
+    expect(saved.interactive.action.parameters.flow_cta).toBe('Responder');
 
     const observations = () => calls.filter((call) => call.path === '/api/v1/installation/77/observations');
     const closings = () => calls.filter((call) => /messages$/.test(call.path) && String(call.body?.text?.body ?? '').includes('Gracias por responder'));

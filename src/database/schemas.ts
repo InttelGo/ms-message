@@ -593,6 +593,8 @@ export const whatsappFormSchema: CollectionSchema = {
         benefit_type: { bsonType: 'string', enum: [...FORM_BENEFIT_TYPES] },
         benefit_text: { bsonType: ['string', 'null'] },
         closing_text: { bsonType: ['string', 'null'] },
+        send_text: { bsonType: ['string', 'null'] },
+        send_button: { bsonType: ['string', 'null'] },
         fields: { bsonType: 'array' },
         meta_flow_id: { bsonType: ['string', 'null'] },
         status: { bsonType: 'string' },

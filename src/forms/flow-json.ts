@@ -34,6 +34,8 @@ export const QUESTION_MAX = 300;
 export const BENEFIT_MAX = 200;
 /** WhatsApp admite 4096 por mensaje: se deja espacio para el agradecimiento y el beneficio que van antes. */
 export const CLOSING_MAX = 3500;
+/** El cuerpo del mensaje admite 1024 y el beneficio se agrega al final. */
+export const SEND_TEXT_MAX = 750;
 
 type FormShape = Pick<WhatsappFormDoc, 'title' | 'intro_text' | 'submit_label' | 'fields' | 'require_document' | 'benefit_type' | 'benefit_text'>;
 

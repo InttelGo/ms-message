@@ -44,6 +44,9 @@ const RESPONSE_PAGE = { sortable: ['id', 'status', 'create_at', 'answered_at', '
 /** Estados de Meta en los que el formulario todavía se edita (el JSON solo se cambia en borrador). */
 const EDITABLE = ['LOCAL', 'DRAFT'];
 
+/** Días hacia atrás en que una respuesta sin envío se asocia al proceso que el técnico finalizó. */
+const FINISHED_DAYS = 30;
+
 export const TARGET_LABELS: Record<FormTargetType, string> = {
   none: 'Sin asociar',
   installation: 'Instalación',
@@ -71,7 +74,8 @@ export interface FlowReply {
 /**
  * Formularios de WhatsApp (WhatsApp Flows): se arman aquí, se crean y publican en Meta, se envían a un cliente y su
  * respuesta llega por el webhook. La respuesta se asocia a una instalación, ticket, tarea, servicio o cliente: el del
- * envío o, si no se dijo, el que se encuentra por la cédula (instalación y cliente) o por el teléfono (servicio).
+ * envío o, si no se dijo, el último que el técnico finalizó para esa cédula o ese teléfono (instalación, ticket y tarea)
+ * y el que se encuentra por la cédula (cliente) o por el teléfono (servicio).
  */
 @Injectable()
 export class FormsService {
@@ -106,7 +110,7 @@ export class FormsService {
   }
 
   /** Para escoger en plantillas y envíos: los que ya están en Meta (publicados o en borrador para probar). */
-  async select(): Promise<{ items: { value: string; label: string; status: string; target_type: FormTargetType; require_document: boolean; meta_flow_id: string | null }[] }> {
+  async select(): Promise<{ items: { value: string; label: string; status: string; target_type: FormTargetType; require_document: boolean; meta_flow_id: string | null; description: string | null; send_text: string | null; send_button: string | null }[] }> {
     const rows = await this.mongo.whatsappForms
       .find({ delete_at: null, meta_flow_id: { $ne: null }, status: { $in: ['DRAFT', 'PUBLISHED'] } })
       .sort({ name: 1 })
@@ -119,6 +123,9 @@ export class FormsService {
         target_type: row.target_type,
         require_document: row.require_document,
         meta_flow_id: row.meta_flow_id,
+        description: row.description,
+        send_text: row.send_text ?? null,
+        send_button: row.send_button ?? null,
       })),
     };
   }
@@ -144,6 +151,8 @@ export class FormsService {
       benefit_type: body.benefit_type ?? 'none',
       benefit_text: body.benefit_text?.trim() || null,
       closing_text: body.closing_text?.trim() || null,
+      send_text: body.send_text?.trim() || null,
+      send_button: body.send_button?.trim() || null,
       fields: body.fields.map(cleanField),
       meta_flow_id: null,
       status: 'LOCAL',
@@ -163,7 +172,7 @@ export class FormsService {
   }
 
   /**
-   * Publicado en Meta solo se cambian nombre, descripción, mensaje final y a qué se asocia (el formulario ya no se edita: se crea
+   * Publicado en Meta solo se cambian nombre, descripción, mensajes y a qué se asocia (el formulario ya no se edita: se crea
    * otro). En borrador se guarda aquí y se vuelve a subir con "Enviar a Meta".
    */
   async update(id: string, body: UpdateFormDto, actorId: number) {
@@ -171,7 +180,7 @@ export class FormsService {
     const locked = !EDITABLE.includes(current.status);
     const content = ['categories', 'require_document', 'title', 'intro_text', 'submit_label', 'benefit_type', 'benefit_text', 'fields'] as const;
     if (locked && content.some((field) => body[field] !== undefined)) {
-      throw new Conflict(`El formulario está ${current.status} en Meta: solo se cambian nombre, descripción, mensaje final y asociación`);
+      throw new Conflict(`El formulario está ${current.status} en Meta: solo se cambian nombre, descripción, mensajes y asociación`);
     }
     const changes: Partial<WhatsappFormDoc> = {};
     if (body.name !== undefined && body.name.trim() !== current.name) {
@@ -188,6 +197,8 @@ export class FormsService {
     if (body.benefit_type !== undefined) changes.benefit_type = body.benefit_type;
     if (body.benefit_text !== undefined) changes.benefit_text = body.benefit_text?.trim() || null;
     if (body.closing_text !== undefined) changes.closing_text = body.closing_text?.trim() || null;
+    if (body.send_text !== undefined) changes.send_text = body.send_text?.trim() || null;
+    if (body.send_button !== undefined) changes.send_button = body.send_button?.trim() || null;
     if (body.fields !== undefined) {
       changes.fields = body.fields.map(cleanField);
     }
@@ -294,12 +305,12 @@ export class FormsService {
     const from = product?.phone_number_id ?? (this.config?.meta.number_id || null);
     const phone = body.phone.replace(/\D/g, '');
     const token = newFlowToken(form._id.toHexString());
-    const message = body.body_text?.trim() || form.description || `Por favor llena el formulario "${form.name}".`;
+    const message = body.body_text?.trim() || form.send_text || form.description || `Por favor llena el formulario "${form.name}".`;
     // El beneficio va siempre, aunque el asesor escriba otro mensaje.
     const benefit = benefitLabel(form);
     const offer = benefit ? `\n\n🎁 *Al responder recibes ${benefit}*` : '';
     const text = `${message.slice(0, 1024 - offer.length)}${offer}`;
-    const cta = (body.button_text?.trim() || 'Llenar formulario').slice(0, 20);
+    const cta = (body.button_text?.trim() || form.send_button || 'Llenar formulario').slice(0, 20);
     let wamid: string;
     const flowPayload: Record<string, unknown> = {
       type: 'interactive',
@@ -388,7 +399,7 @@ export class FormsService {
     if (targetType === 'installation') {
       const installation = await this.installations.findById(targetId).catch(() => null);
       const document = cleanDocument(installation?.identification);
-      if (document) or.push({ document, status: 'UNLINKED' });
+      if (document) or.push({ document, status: { $in: ['UNLINKED', 'MISMATCH'] } });
     }
     const rows = await this.mongo.whatsappFormResponses
       .find({ delete_at: null, status: { $ne: 'SENT' }, $or: or })
@@ -558,10 +569,12 @@ export class FormsService {
   /**
    * A qué queda asociada la respuesta:
    * - enviada a algo concreto: a eso; en instalaciones con cédula se valida que sea la del titular (MISMATCH si no).
-   * - instalación: la última instalación de esa cédula; si no tiene (cliente aún no creado) queda UNLINKED con la
-   *   cédula, y aparece en la instalación cuando se cree.
+   * - instalación: la última que el técnico finalizó con esa cédula; si no hay, la última de esa cédula aunque no esté
+   *   finalizada. Sin cédula, la última finalizada con el teléfono que responde. Si la cédula no tiene instalación pero
+   *   el teléfono sí, queda MISMATCH para que un asesor confirme; si no hay ninguna (cliente aún no creado) queda
+   *   UNLINKED con la cédula, y aparece en la instalación cuando se cree.
    * - cliente: el cliente de esa cédula. Servicio: el único servicio del cliente o del teléfono.
-   * - ticket o tarea sin envío: se asocia a mano.
+   * - ticket o tarea: el último que el técnico finalizó en los servicios de esa cédula o teléfono.
    */
   private async resolve(targetType: FormTargetType, targetId: number | null, document: string | null, phone: string, requireDocument: boolean): Promise<Resolution> {
     if (targetType === 'none') return { status: 'ANSWERED', target_id: null, target_label: null, match: null, note: null };
@@ -581,11 +594,25 @@ export class FormsService {
     const unlinked = (note: string): Resolution => ({ status: 'UNLINKED', target_id: null, target_label: null, match: null, note });
     switch (targetType) {
       case 'installation': {
-        if (!document) return unlinked('Sin cédula para buscar la instalación');
-        const installation = await this.installations.latestByIdentification(document);
-        if (!installation) return unlinked(`La cédula ${document} todavía no tiene instalación`);
-        const full = await this.installations.findById(installation.id).catch(() => null);
-        return { status: 'LINKED', target_id: installation.id, target_label: full?.full_name ?? null, match: 'document', note: null };
+        const finished = document ? await this.installations.lastFinishedByIdentification(document) : null;
+        if (finished) return { status: 'LINKED', target_id: finished.id, target_label: finished.full_name, match: 'document', note: null };
+        const latest = document ? await this.installations.latestByIdentification(document) : null;
+        if (latest) {
+          const full = await this.installations.findById(latest.id).catch(() => null);
+          return { status: 'LINKED', target_id: latest.id, target_label: full?.full_name ?? null, match: 'document', note: 'El técnico todavía no ha finalizado esta instalación' };
+        }
+        const byPhone = await this.installations.lastFinishedByPhone(phone, finishedSince());
+        if (byPhone && document) {
+          return {
+            status: 'MISMATCH',
+            target_id: byPhone.id,
+            target_label: byPhone.full_name,
+            match: 'phone',
+            note: `La cédula ${document} no tiene instalación; por el teléfono se encontró la ${byPhone.id} (cédula ${byPhone.identification ?? 'sin dato'}). Confírmala a mano`,
+          };
+        }
+        if (byPhone) return { status: 'LINKED', target_id: byPhone.id, target_label: byPhone.full_name, match: 'phone', note: null };
+        return unlinked(document ? `La cédula ${document} todavía no tiene instalación` : 'Ese teléfono no tiene una instalación finalizada en los últimos 30 días');
       }
       case 'client': {
         if (!document) return unlinked('Sin cédula para buscar el cliente');
@@ -594,28 +621,31 @@ export class FormsService {
         return { status: 'LINKED', target_id: client.id, target_label: client.full_name, match: 'document', note: null };
       }
       case 'service': {
-        let services = [] as Awaited<ReturnType<ServiceClient['findByPhone']>>;
-        let match: Resolution['match'] = 'phone';
-        if (document) {
-          const client = await this.clients.findByIdentification(document);
-          if (client) {
-            services = await this.services.collectIn('client_id', [client.id]);
-            match = 'document';
-          }
-        }
-        if (services.length === 0) {
-          services = await this.services.findByPhone(phone);
-          match = 'phone';
-        }
+        const { services, match } = await this.servicesOf(document, phone);
         if (services.length === 1) {
           const service = services[0];
           return { status: 'LINKED', target_id: service.id, target_label: service.client?.full_name ?? service.address ?? null, match, note: null };
         }
         return unlinked(services.length ? `Hay ${services.length} servicios posibles: asócialo a mano` : 'No se encontró el servicio');
       }
-      default:
-        return unlinked(`Asocia a mano ${targetType === 'ticket' ? 'el ticket' : 'la tarea'}`);
+      default: {
+        const name = targetType === 'ticket' ? 'ticket' : 'tarea';
+        const { services, match } = await this.servicesOf(document, phone);
+        if (services.length === 0) return unlinked(`No se encontró un servicio con esa cédula o teléfono: asocia a mano ${name === 'ticket' ? 'el ticket' : 'la tarea'}`);
+        const finished = await this.processes?.lastFinished(targetType, services.map((service) => service.id), finishedSince());
+        if (!finished) return unlinked(`El técnico no ha finalizado ${name === 'ticket' ? 'ningún ticket' : 'ninguna tarea'} de este cliente en los últimos ${FINISHED_DAYS} días`);
+        const service = services.find((item) => item.id === finished.service_id);
+        return { status: 'LINKED', target_id: finished.id, target_label: service?.client?.full_name ?? service?.address ?? null, match, note: null };
+      }
     }
+  }
+
+  /** Servicios del cliente de esa cédula o, si no hay, los de ese teléfono. */
+  private async servicesOf(document: string | null, phone: string): Promise<{ services: Awaited<ReturnType<ServiceClient['findByPhone']>>; match: Resolution['match'] }> {
+    const client = document ? await this.clients.findByIdentification(document) : null;
+    const services = client ? await this.services.collectIn('client_id', [client.id]) : [];
+    if (services.length > 0) return { services, match: 'document' };
+    return { services: await this.services.findByPhone(phone), match: 'phone' };
   }
 
   /** Comprueba que exista y trae su nombre (y la cédula en instalaciones). */
@@ -665,6 +695,8 @@ export class FormsService {
     if (taken) throw new Conflict(`Ya existe el formulario ${name.trim()}`);
   }
 }
+
+const finishedSince = (): Date => new Date(Date.now() - FINISHED_DAYS * 24 * 60 * 60 * 1000);
 
 function cleanField(field: CreateFormDto['fields'][number]): FormField {
   return normalizeOptions({ ...field, question: field.question?.trim() || null, helper_text: field.helper_text?.trim() || null } as FormField);

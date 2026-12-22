@@ -369,6 +369,9 @@ export interface WhatsappFormDoc extends Audit {
   title: string;
   intro_text: string | null;
   submit_label: string;
+  /** Mensaje y botón con que se envía, para no escribirlos cada vez; sin mensaje va la descripción. */
+  send_text?: string | null;
+  send_button?: string | null;
   /** Beneficio por responder: se anuncia al enviar y al abrir el formulario, y deja una observación en el proceso. */
   benefit_type?: FormBenefitType;
   /** En qué consiste (p. ej. "10% en tu próxima factura"). */
