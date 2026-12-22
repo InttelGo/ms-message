@@ -344,6 +344,8 @@ export interface FormField {
   label: string;
   type: FormFieldType;
   required: boolean;
+  /** Pregunta completa: se muestra encima del campo (Meta limita `label` a 20 o 30 caracteres). */
+  question?: string | null;
   helper_text?: string | null;
   /** Opciones de dropdown, radio y checkbox. */
   options?: FormFieldOption[] | null;
@@ -351,6 +353,9 @@ export interface FormField {
 
 /** A qué se asocia la respuesta: instalación, ticket, tarea, servicio, cliente o nada. */
 export type FormTargetType = 'none' | 'installation' | 'ticket' | 'work' | 'service' | 'client';
+
+/** Lo que gana el cliente por responder: nada, una promoción, un descuento o "promoción o descuento". */
+export type FormBenefitType = 'none' | 'promotion' | 'discount' | 'both';
 
 export interface WhatsappFormDoc extends Audit {
   _id: ObjectId;
@@ -364,6 +369,12 @@ export interface WhatsappFormDoc extends Audit {
   title: string;
   intro_text: string | null;
   submit_label: string;
+  /** Beneficio por responder: se anuncia al enviar y al abrir el formulario, y deja una observación en el proceso. */
+  benefit_type?: FormBenefitType;
+  /** En qué consiste (p. ej. "10% en tu próxima factura"). */
+  benefit_text?: string | null;
+  /** Mensaje de WhatsApp que recibe el cliente al terminar de responder. */
+  closing_text?: string | null;
   fields: FormField[];
   meta_flow_id: string | null;
   /** LOCAL (solo aquí), DRAFT, PUBLISHED, DEPRECATED, BLOCKED o THROTTLED (los de Meta). */
@@ -396,6 +407,10 @@ export interface WhatsappFormResponseDoc extends Audit {
   answers: Record<string, unknown> | null;
   message_id: string | null;
   response_message_id: string | null;
+  /** Cuándo se dejó la observación del beneficio en la instalación, ticket o tarea; null si no se ha dejado. */
+  benefit_noted_at?: Date | null;
+  /** Por qué no se pudo dejar (al volver a asociar la respuesta se reintenta). */
+  benefit_error?: string | null;
   sent_at: Date | null;
   answered_at: Date | null;
 }

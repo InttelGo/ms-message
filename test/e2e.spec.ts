@@ -162,6 +162,9 @@ function stub(req: IncomingMessage, res: ServerResponse, raw: string): void {
     const found = (body?.identifications ?? []).includes('1032456789') ? [{ id: 77, identification: '1032456789' }] : [];
     return json(200, { success: true, data: found });
   }
+  if (url.pathname === '/api/v1/installation/77/observations' && req.method === 'POST') {
+    return json(201, { success: true, data: { id: 1 } });
+  }
   if (url.pathname === '/api/v1/installation/77') {
     return json(200, { success: true, data: { id: 77, identification: '1032456789', full_name: 'Ana Pérez' } });
   }
@@ -1301,6 +1304,60 @@ describe('ms-message (e2e)', () => {
       .expect(200);
     expect(linked.body.data).toMatchObject({ status: 'LINKED', target_id: 77, match: 'manual' });
     expect(linked.body.data.note).toContain('no es la de la instalación');
+  });
+
+  it('la encuesta de instalación anuncia el beneficio, deja la observación una sola vez y manda el mensaje final', async () => {
+    const server = app.getHttpServer();
+    const forms = '/api/v1/message/campaigns/forms';
+    const list = await request(server).get(`${forms}?limit=100`).expect(200);
+    const form = list.body.data.items.find((item: any) => item.name === 'Encuesta de instalación');
+    expect(form).toMatchObject({ status: 'LOCAL', target_type: 'installation', benefit_type: 'both' });
+    const detail = await request(server).get(`${forms}/${form.id}`).expect(200);
+    expect(detail.body.data.errors).toEqual([]);
+    const texts = detail.body.data.flow_json.screens[0].layout.children.filter((child: any) => child.type === 'TextBody').map((child: any) => child.text);
+    expect(texts[0]).toBe('🎁 Al responder recibes una promoción o descuento');
+    expect(texts).toContain('¿Cómo calificarías la instalación realizada por el técnico?');
+
+    await request(server).put(`${forms}/${form.id}`).set('X-User-Id', '7').send({ benefit_type: 'discount', benefit_text: '10% en tu próxima factura' }).expect(200);
+    await request(server).post(`${forms}/${form.id}/submit`).set('X-User-Id', '7').expect(200);
+    const sent = await request(server)
+      .post(`${forms}/${form.id}/send`)
+      .set('X-User-Id', '7')
+      .send({ phone: WA_ID, target_type: 'installation', target_id: 77, body_text: 'Hola' })
+      .expect(200);
+    const invitation = calls.filter((call) => /messages$/.test(call.path) && call.body?.interactive?.type === 'flow').pop()?.body;
+    expect(invitation.interactive.body.text).toBe('Hola\n\n🎁 *Al responder recibes un descuento: 10% en tu próxima factura*');
+
+    const observations = () => calls.filter((call) => call.path === '/api/v1/installation/77/observations');
+    const closings = () => calls.filter((call) => /messages$/.test(call.path) && String(call.body?.text?.body ?? '').includes('Gracias por responder'));
+    const until = async (done: () => boolean) => {
+      for (let i = 0; i < 100 && !done(); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+    const reply = (id: string, token: string, documento: string) =>
+      webhook({
+        contacts: [{ wa_id: WA_ID, profile: { name: 'Anita' } }],
+        messages: [{ from: WA_ID, id, timestamp: String(Math.floor(Date.now() / 1000)), type: 'interactive', interactive: { type: 'nfm_reply', nfm_reply: { name: 'flow', body: 'Sent', response_json: JSON.stringify({ flow_token: token, documento, instalacion: '5' }) } } }],
+      }).expect(200);
+
+    await reply('wamid.survey.1', sent.body.data.flow_token, '1032456789');
+    await until(() => closings().length === 1);
+    expect(observations()).toHaveLength(1);
+    expect(observations()[0].headers['x-user-id']).toBe('7');
+    expect(String(observations()[0].body)).toContain('Aplica descuento por haber respondido la encuesta "Encuesta de instalación"');
+    expect(closings()[0].body.text.body).toContain('te aplica un descuento: 10% en tu próxima factura');
+    expect(closings()[0].body.text.body).toContain('Ya quedó registrado en tu instalación #77');
+    expect(closings()[0].body.text.body).toContain('302-213-91-06');
+
+    // Otra respuesta de la misma instalación: no se repite la observación.
+    await reply('wamid.survey.2', `wf_${form.id}_desdeCampana2`, '1032456789');
+    await until(() => closings().length === 2);
+    expect(observations()).toHaveLength(1);
+
+    // Sin instalación: no se registra ni se le dice que quedó registrado.
+    await reply('wamid.survey.3', `wf_${form.id}_desdeCampana3`, '77665544');
+    await until(() => closings().length === 3);
+    expect(observations()).toHaveLength(1);
+    expect(closings()[2].body.text.body).toContain('Un asesor validará tus datos');
   });
 
   it('responde los errores con el sobre estándar', async () => {

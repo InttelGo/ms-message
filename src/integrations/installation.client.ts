@@ -39,6 +39,18 @@ export class InstallationClient {
     return row ? { id: Number(row.id), identification: row.identification ?? identification, full_name: null, status: null } : null;
   }
 
+  /** Observación en la instalación, a nombre de `actorId`. */
+  async addObservation(id: number, text: string, actorId: number): Promise<void> {
+    const body = new FormData();
+    body.set('description', text);
+    await callService('ms-installation', `${this.base()}/${id}/observations`, {
+      method: 'POST',
+      body,
+      headers: { 'X-User-Id': String(actorId) },
+      timeout_ms: this.config.services.timeout_ms,
+    });
+  }
+
   private base(): string {
     return `${this.config.services.installation_url}/api/v1/installation`;
   }

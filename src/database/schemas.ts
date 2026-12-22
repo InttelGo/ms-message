@@ -570,6 +570,7 @@ export const productSchema: CollectionSchema = {
 
 export const FORM_TARGET_TYPES = ['none', 'installation', 'ticket', 'work', 'service', 'client'] as const;
 export const FORM_FIELD_TYPES = ['text', 'textarea', 'number', 'email', 'phone', 'date', 'dropdown', 'radio', 'checkbox'] as const;
+export const FORM_BENEFIT_TYPES = ['none', 'promotion', 'discount', 'both'] as const;
 /** Categorías de Flows en Meta. */
 export const FLOW_CATEGORIES = ['SIGN_UP', 'SIGN_IN', 'APPOINTMENT_BOOKING', 'LEAD_GENERATION', 'CONTACT_US', 'CUSTOMER_SUPPORT', 'SURVEY', 'OTHER'] as const;
 export const FORM_RESPONSE_STATUSES = ['SENT', 'ANSWERED', 'LINKED', 'UNLINKED', 'MISMATCH'] as const;
@@ -589,6 +590,9 @@ export const whatsappFormSchema: CollectionSchema = {
         title: { bsonType: 'string', minLength: 1 },
         intro_text: { bsonType: ['string', 'null'] },
         submit_label: { bsonType: 'string', minLength: 1 },
+        benefit_type: { bsonType: 'string', enum: [...FORM_BENEFIT_TYPES] },
+        benefit_text: { bsonType: ['string', 'null'] },
+        closing_text: { bsonType: ['string', 'null'] },
         fields: { bsonType: 'array' },
         meta_flow_id: { bsonType: ['string', 'null'] },
         status: { bsonType: 'string' },
@@ -626,6 +630,8 @@ export const whatsappFormResponseSchema: CollectionSchema = {
         answers: { bsonType: ['object', 'null'] },
         message_id: { bsonType: ['string', 'null'] },
         response_message_id: { bsonType: ['string', 'null'] },
+        benefit_noted_at: DATE_OR_NULL,
+        benefit_error: { bsonType: ['string', 'null'] },
         sent_at: DATE_OR_NULL,
         answered_at: DATE_OR_NULL,
         ...AUDIT,

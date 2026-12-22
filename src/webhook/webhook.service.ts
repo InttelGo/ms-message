@@ -97,6 +97,12 @@ export class WebhookService {
             const stored = await this.conversations.receive({ product: product!, wa_id: waId, profile_name: profileName, message: parsed.message });
             if (!stored) continue;
             result.messages++;
+            if (parsed.flow_reply !== null) {
+              // Aparte (el webhook responde rápido): observación del beneficio y mensaje final al cliente.
+              void this.forms
+                .complete(product!, waId, String(message.id))
+                .catch((error) => this.log.error(`Cierre del formulario (${waId}): ${error.message}`));
+            }
             // ¿Responde a una campaña? (cita la plantilla, reacciona a ella o escribe dentro de la ventana).
             await this.campaigns
               .applyInbound({

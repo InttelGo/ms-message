@@ -46,6 +46,8 @@ describe('Flow JSON de los formularios', () => {
     expect(errors.join(' | ')).toMatch(/"plan" está repetido/);
     expect(errors.join(' | ')).toMatch(/ya lo usa la cédula/);
     expect(validateForm(form)).toEqual([]);
+    const many = Array.from({ length: 30 }, (_, i) => ({ key: `p${i}`, label: 'Pregunta', question: 'Pregunta completa', type: 'text' as const, required: true }));
+    expect(validateForm({ ...form, fields: many }).join()).toMatch(/63 elementos y Meta admite 50/);
   });
 
   it('muestra las respuestas con la pregunta y el título de las opciones', () => {

@@ -15,8 +15,8 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
-import { FLOW_CATEGORIES, FORM_FIELD_TYPES, FORM_TARGET_TYPES } from '../database/schemas';
-import { INTRO_MAX, SUBMIT_MAX, TITLE_MAX } from './flow-json';
+import { FLOW_CATEGORIES, FORM_BENEFIT_TYPES, FORM_FIELD_TYPES, FORM_TARGET_TYPES } from '../database/schemas';
+import { BENEFIT_MAX, CLOSING_MAX, INTRO_MAX, QUESTION_MAX, SUBMIT_MAX, TITLE_MAX } from './flow-json';
 
 export class FormFieldOptionDto {
   @IsOptional()
@@ -45,6 +45,11 @@ export class FormFieldDto {
 
   @IsBoolean()
   required: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(QUESTION_MAX)
+  question?: string | null;
 
   @IsOptional()
   @IsString()
@@ -95,6 +100,20 @@ export class CreateFormDto {
   @IsNotEmpty()
   @MaxLength(SUBMIT_MAX)
   submit_label: string;
+
+  @IsOptional()
+  @IsIn([...FORM_BENEFIT_TYPES])
+  benefit_type?: (typeof FORM_BENEFIT_TYPES)[number];
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(BENEFIT_MAX)
+  benefit_text?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(CLOSING_MAX)
+  closing_text?: string | null;
 
   @IsArray()
   @ArrayMaxSize(40)

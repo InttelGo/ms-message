@@ -29,10 +29,11 @@ export async function callService<T = any>(service: string, url: string, request
       method: request.method ?? 'GET',
       headers: {
         Accept: 'application/json',
-        ...(request.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        // FormData pone su propio Content-Type (multipart con boundary).
+        ...(request.body !== undefined && !(request.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}),
         ...(request.headers ?? {}),
       },
-      body: request.body !== undefined ? JSON.stringify(request.body) : undefined,
+      body: request.body instanceof FormData ? request.body : request.body !== undefined ? JSON.stringify(request.body) : undefined,
       signal: AbortSignal.timeout(request.timeout_ms),
     });
   } catch {

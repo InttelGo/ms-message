@@ -44,6 +44,18 @@ export class ProcessClient {
     });
   }
 
+  /** Observación en el ticket o la tarea, a nombre de `actorId`. */
+  async addObservation(kind: ProcessKind, id: number, text: string, actorId: number): Promise<void> {
+    const body = new FormData();
+    body.set('content', text);
+    await callService(this.label(kind), `${this.base(kind)}/${id}/observations`, {
+      method: 'POST',
+      body,
+      headers: { 'X-User-Id': String(actorId) },
+      timeout_ms: this.config.services.timeout_ms,
+    });
+  }
+
   /** Catálogos de apoyo para los formularios (tipos, estados, orígenes). */
   select(kind: ProcessKind, catalog: 'types' | 'statuses' | 'origins'): Promise<unknown> {
     return callService(this.label(kind), `${this.base(kind)}/${catalog}/select`, {

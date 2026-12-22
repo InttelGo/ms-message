@@ -6,6 +6,7 @@ import { MongoService } from './mongo.service';
 import { QUICK_RESPONSES } from './quick-responses.seed';
 import { FLOWS } from './flows.seed';
 import { CAMPAIGN_VARIABLES } from './campaign-variables.seed';
+import { FORMS } from './forms.seed';
 import { campaignTemplates } from './campaign-templates.seed';
 import { prepareGraphForSave } from '../flows/flow-graph';
 
@@ -169,6 +170,30 @@ export class SeedService implements OnApplicationBootstrap {
             entry_message_key: flow.entry_message_key,
             regex_key: flow.regex_key,
             graph: prepareGraphForSave(flow.graph).graph,
+            create_at: now,
+            create_by: null,
+            update_at: null,
+            update_by: null,
+            delete_at: null,
+          },
+        },
+        { upsert: true },
+      );
+      created += result.upsertedCount;
+    }
+    // Formularios de WhatsApp (por nombre, también los eliminados: el que se borró no vuelve a aparecer).
+    for (const form of FORMS) {
+      const { name, ...content } = form;
+      const result = await this.mongo.whatsappForms.updateOne(
+        { name },
+        {
+          $setOnInsert: {
+            ...content,
+            meta_flow_id: null,
+            status: 'LOCAL',
+            validation_errors: [],
+            preview_url: null,
+            published_at: null,
             create_at: now,
             create_by: null,
             update_at: null,

@@ -1,4 +1,4 @@
-import type { FormField, FormFieldType, WhatsappFormDoc } from '../database/documents';
+import type { FormBenefitType, FormField, FormFieldType, WhatsappFormDoc } from '../database/documents';
 
 /** Versión del Flow JSON. Sin endpoint propio: el formulario es estático y la respuesta llega por el webhook. */
 export const FLOW_JSON_VERSION = '6.0';
@@ -9,6 +9,8 @@ export const DOCUMENT_KEY = 'documento';
 
 const KEY = /^[a-z][a-z0-9_]{0,39}$/;
 const MAX_FIELDS = 40;
+/** Máximo de componentes por pantalla en Meta. */
+const MAX_COMPONENTS = 50;
 
 /** Largo máximo del label por tipo (límites de los componentes de Meta). */
 export const LABEL_MAX: Record<FormFieldType, number> = {
@@ -28,8 +30,26 @@ const HELPER_MAX = 80;
 export const TITLE_MAX = 30;
 export const SUBMIT_MAX = 35;
 export const INTRO_MAX = 4096;
+export const QUESTION_MAX = 300;
+export const BENEFIT_MAX = 200;
+/** WhatsApp admite 4096 por mensaje: se deja espacio para el agradecimiento y el beneficio que van antes. */
+export const CLOSING_MAX = 3500;
 
-type FormShape = Pick<WhatsappFormDoc, 'title' | 'intro_text' | 'submit_label' | 'fields' | 'require_document'>;
+type FormShape = Pick<WhatsappFormDoc, 'title' | 'intro_text' | 'submit_label' | 'fields' | 'require_document' | 'benefit_type' | 'benefit_text'>;
+
+const BENEFIT_LABEL: Record<Exclude<FormBenefitType, 'none'>, string> = {
+  promotion: 'una promoción',
+  discount: 'un descuento',
+  both: 'una promoción o descuento',
+};
+
+/** "un descuento: 10% en tu próxima factura", o null si el formulario no da beneficio. */
+export function benefitLabel(form: Pick<WhatsappFormDoc, 'benefit_type' | 'benefit_text'>): string | null {
+  const type = form.benefit_type ?? 'none';
+  if (type === 'none') return null;
+  const detail = form.benefit_text?.trim();
+  return detail ? `${BENEFIT_LABEL[type]}: ${detail}` : BENEFIT_LABEL[type];
+}
 
 /** Campo de cédula que va primero cuando el formulario la pide. */
 export function documentField(): FormField {
@@ -49,10 +69,15 @@ export function validateForm(form: FormShape): string[] {
   else if (form.title.trim().length > TITLE_MAX) errors.push(`El título admite ${TITLE_MAX} caracteres`);
   if (!form.submit_label?.trim()) errors.push('El texto del botón es obligatorio');
   else if (form.submit_label.trim().length > SUBMIT_MAX) errors.push(`El texto del botón admite ${SUBMIT_MAX} caracteres`);
+  if ((form.benefit_text ?? '').length > BENEFIT_MAX) errors.push(`El beneficio admite ${BENEFIT_MAX} caracteres`);
   if ((form.intro_text ?? '').length > INTRO_MAX) errors.push(`La introducción admite ${INTRO_MAX} caracteres`);
   const own = form.fields ?? [];
   if (own.length === 0 && !form.require_document) errors.push('Agrega al menos un campo');
   if (own.length > MAX_FIELDS) errors.push(`Máximo ${MAX_FIELDS} campos`);
+  // Cada pregunta completa es un componente más, igual que el beneficio, la introducción, la cédula y el botón.
+  const components = own.length + own.filter((field) => field.question?.trim()).length + 1
+    + [benefitLabel(form), form.intro_text?.trim(), form.require_document].filter(Boolean).length;
+  if (components > MAX_COMPONENTS) errors.push(`El formulario suma ${components} elementos y Meta admite ${MAX_COMPONENTS}: quita campos o preguntas completas`);
   const keys = new Set<string>();
   own.forEach((field, index) => {
     const name = `Campo ${index + 1}${field.label ? ` (${field.label})` : ''}`;
@@ -67,6 +92,7 @@ export function validateForm(form: FormShape): string[] {
     }
     if (!field.label?.trim()) errors.push(`${name}: la pregunta es obligatoria`);
     else if (field.label.trim().length > max) errors.push(`${name}: la pregunta admite ${max} caracteres en este tipo`);
+    if ((field.question ?? '').length > QUESTION_MAX) errors.push(`${name}: la pregunta completa admite ${QUESTION_MAX} caracteres`);
     if ((field.helper_text ?? '').length > HELPER_MAX) errors.push(`${name}: la ayuda admite ${HELPER_MAX} caracteres`);
     const limit = OPTIONS_MAX[field.type];
     if (limit) {
@@ -133,14 +159,19 @@ function component(field: FormField): Record<string, unknown> {
 }
 
 /**
- * Flow JSON de una sola pantalla: título, introducción, los campos y el botón que termina el formulario y manda
+ * Flow JSON de una sola pantalla: título, beneficio, introducción, los campos (con su pregunta completa encima) y el botón que termina el formulario y manda
  * las respuestas (`complete`). WhatsApp las entrega en el webhook como `nfm_reply`.
  */
 export function buildFlowJson(form: FormShape): Record<string, unknown> {
   const fields = formFields(form).map(normalizeOptions);
   const children: Record<string, unknown>[] = [];
+  const benefit = benefitLabel(form);
+  if (benefit) children.push({ type: 'TextBody', text: `🎁 Al responder recibes ${benefit}`, 'font-weight': 'bold' });
   if (form.intro_text?.trim()) children.push({ type: 'TextBody', text: form.intro_text.trim() });
-  children.push(...fields.map(component));
+  for (const field of fields) {
+    if (field.question?.trim()) children.push({ type: 'TextBody', text: field.question.trim(), 'font-weight': 'bold' });
+    children.push(component(field));
+  }
   children.push({
     type: 'Footer',
     label: form.submit_label.trim(),
@@ -177,7 +208,7 @@ export function readableAnswers(form: Pick<WhatsappFormDoc, 'fields' | 'require_
     const raw = answers[key];
     if (raw === undefined || raw === null || raw === '') continue;
     const value = Array.isArray(raw) ? raw.map((item) => optionTitle(field, item)).join(', ') : optionTitle(field, raw);
-    rows.push({ label: field?.label ?? key, value });
+    rows.push({ label: field?.question?.trim() || field?.label || key, value });
   }
   return rows;
 }

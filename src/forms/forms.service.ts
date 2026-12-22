@@ -5,17 +5,18 @@ import { ApiException, BadRequest, Conflict, NotFound } from '../common/exceptio
 import { maybeObjectId, toObjectId } from '../common/object-id';
 import { Page, PageQuery, paginate } from '../common/pagination';
 import { AUDIT_COLUMNS, buildFilter, SearchFilter } from '../common/search';
-import type { FormTargetType, ProductDoc, WhatsappFormDoc, WhatsappFormResponseDoc } from '../database/documents';
+import type { FormField, FormTargetType, ProductDoc, WhatsappFormDoc, WhatsappFormResponseDoc } from '../database/documents';
 import { MongoService } from '../database/mongo.service';
 import { ConversationsService } from '../conversations/conversations.service';
 import { ClientClient } from '../integrations/client.client';
 import { InstallationClient } from '../integrations/installation.client';
 import { MetaClient } from '../integrations/meta.client';
+import { ProcessClient } from '../integrations/process.client';
 import { ServiceClient } from '../integrations/service.client';
 import { UserClient } from '../integrations/user.client';
 import { ProductsService } from '../products/products.service';
 import { CreateFormDto, LinkResponseDto, SendFormDto, UpdateFormDto } from './forms.dto';
-import { buildFlowJson, cleanDocument, DOCUMENT_KEY, FLOW_SCREEN, normalizeOptions, readableAnswers, validateForm } from './flow-json';
+import { benefitLabel, buildFlowJson, cleanDocument, DOCUMENT_KEY, FLOW_SCREEN, normalizeOptions, readableAnswers, validateForm } from './flow-json';
 import { formIdOfToken, newFlowToken } from './flow-token';
 
 const FORM_COLUMNS = {
@@ -86,6 +87,7 @@ export class FormsService {
     private readonly clients: ClientClient,
     private readonly services: ServiceClient,
     @Optional() @Inject(APP_CONFIG) private readonly config?: AppConfig,
+    @Optional() private readonly processes?: ProcessClient,
   ) {}
 
   /** WABA de los formularios: la misma de las plantillas. */
@@ -139,7 +141,10 @@ export class FormsService {
       title: body.title.trim(),
       intro_text: body.intro_text?.trim() || null,
       submit_label: body.submit_label.trim(),
-      fields: body.fields.map((field) => normalizeOptions({ ...field, helper_text: field.helper_text?.trim() || null } as any)),
+      benefit_type: body.benefit_type ?? 'none',
+      benefit_text: body.benefit_text?.trim() || null,
+      closing_text: body.closing_text?.trim() || null,
+      fields: body.fields.map(cleanField),
       meta_flow_id: null,
       status: 'LOCAL',
       validation_errors: [],
@@ -158,15 +163,15 @@ export class FormsService {
   }
 
   /**
-   * Publicado en Meta solo se cambian nombre, descripción y a qué se asocia (el formulario ya no se edita: se crea
+   * Publicado en Meta solo se cambian nombre, descripción, mensaje final y a qué se asocia (el formulario ya no se edita: se crea
    * otro). En borrador se guarda aquí y se vuelve a subir con "Enviar a Meta".
    */
   async update(id: string, body: UpdateFormDto, actorId: number) {
     const current = await this.raw(id);
     const locked = !EDITABLE.includes(current.status);
-    const content = ['categories', 'require_document', 'title', 'intro_text', 'submit_label', 'fields'] as const;
+    const content = ['categories', 'require_document', 'title', 'intro_text', 'submit_label', 'benefit_type', 'benefit_text', 'fields'] as const;
     if (locked && content.some((field) => body[field] !== undefined)) {
-      throw new Conflict(`El formulario está ${current.status} en Meta: solo se cambian nombre, descripción y asociación`);
+      throw new Conflict(`El formulario está ${current.status} en Meta: solo se cambian nombre, descripción, mensaje final y asociación`);
     }
     const changes: Partial<WhatsappFormDoc> = {};
     if (body.name !== undefined && body.name.trim() !== current.name) {
@@ -180,8 +185,11 @@ export class FormsService {
     if (body.title !== undefined) changes.title = body.title.trim();
     if (body.intro_text !== undefined) changes.intro_text = body.intro_text?.trim() || null;
     if (body.submit_label !== undefined) changes.submit_label = body.submit_label.trim();
+    if (body.benefit_type !== undefined) changes.benefit_type = body.benefit_type;
+    if (body.benefit_text !== undefined) changes.benefit_text = body.benefit_text?.trim() || null;
+    if (body.closing_text !== undefined) changes.closing_text = body.closing_text?.trim() || null;
     if (body.fields !== undefined) {
-      changes.fields = body.fields.map((field) => normalizeOptions({ ...field, helper_text: field.helper_text?.trim() || null } as any));
+      changes.fields = body.fields.map(cleanField);
     }
     if (Object.keys(changes).length === 0) throw new BadRequest('No hay campos por actualizar');
     const errors = validateForm({ ...current, ...changes });
@@ -286,14 +294,18 @@ export class FormsService {
     const from = product?.phone_number_id ?? (this.config?.meta.number_id || null);
     const phone = body.phone.replace(/\D/g, '');
     const token = newFlowToken(form._id.toHexString());
-    const text = body.body_text?.trim() || form.description || `Por favor llena el formulario "${form.name}".`;
+    const message = body.body_text?.trim() || form.description || `Por favor llena el formulario "${form.name}".`;
+    // El beneficio va siempre, aunque el asesor escriba otro mensaje.
+    const benefit = benefitLabel(form);
+    const offer = benefit ? `\n\n🎁 *Al responder recibes ${benefit}*` : '';
+    const text = `${message.slice(0, 1024 - offer.length)}${offer}`;
     const cta = (body.button_text?.trim() || 'Llenar formulario').slice(0, 20);
     let wamid: string;
     const flowPayload: Record<string, unknown> = {
       type: 'interactive',
       interactive: {
         type: 'flow',
-        body: { text: text.slice(0, 1024) },
+        body: { text },
         action: {
           name: 'flow',
           parameters: {
@@ -437,6 +449,72 @@ export class FormsService {
     return [`Formulario respondido${form ? `: ${form.name}` : ''}${linked}`, ...rows, resolution.note ? `(${resolution.note})` : null].filter(Boolean).join('\n');
   }
 
+  /**
+   * Después de guardar la respuesta: deja la observación del beneficio en el proceso y le manda al cliente el mensaje
+   * final. Va en ese orden para decirle que quedó registrado solo si de verdad quedó.
+   */
+  async complete(product: ProductDoc, waId: string, messageId: string): Promise<void> {
+    const response = await this.mongo.whatsappFormResponses.findOne({ response_message_id: messageId });
+    const form = response?.form_id ? await this.mongo.whatsappForms.findOne({ _id: response.form_id }) : null;
+    if (!response || !form) return;
+    const noted = await this.noteBenefit(response, form, response.create_by);
+    const text = closingMessage(form, noted ? `${TARGET_LABELS[response.target_type].toLowerCase()} #${response.target_id}` : null);
+    if (!text) return;
+    const wamid = await this.meta.sendText(waId, text, product.phone_number_id);
+    await this.conversations.recordTemplate(waId, product, {
+      message_id: wamid,
+      content: text,
+      type: 'text',
+      is_read: true,
+      status: 'sent',
+      timestamp: Date.now(),
+      sender: { id: 'bot', name: `Formulario: ${form.name}`, is_client: false },
+      payload: { type: 'text', text: { body: text } },
+    });
+  }
+
+  /**
+   * Observación "Aplica promoción | descuento por haber respondido la encuesta" en la instalación, ticket o tarea.
+   * Una sola por formulario y proceso, aunque el cliente responda varias veces. Devuelve si quedó registrada.
+   */
+  private async noteBenefit(response: WhatsappFormResponseDoc, form: WhatsappFormDoc, actorId: number | null): Promise<boolean> {
+    const benefit = form.benefit_type ?? 'none';
+    const { target_type: type, target_id: targetId } = response;
+    if (benefit === 'none' || response.status !== 'LINKED' || !targetId) return false;
+    if (type !== 'installation' && type !== 'ticket' && type !== 'work') return false;
+    if (response.benefit_noted_at) return true;
+    const previous = await this.mongo.whatsappFormResponses.findOne({
+      form_id: form._id, target_type: type, target_id: targetId, delete_at: null, benefit_noted_at: { $type: 'date' },
+    });
+    if (previous) return true;
+    // Se aparta antes de llamar: dos respuestas seguidas del mismo envío no dejan dos observaciones.
+    const claimed = await this.mongo.whatsappFormResponses.updateOne(
+      { _id: response._id, benefit_noted_at: null },
+      { $set: { benefit_noted_at: new Date(), benefit_error: null } },
+    );
+    if (claimed.modifiedCount === 0) return true;
+    try {
+      // Respuesta de una plantilla (sin quien la envió): a nombre de quien preparó el formulario.
+      const actor = actorId ?? form.update_by ?? form.create_by;
+      if (!actor) throw new Error('el formulario no tiene un usuario para firmar la observación');
+      const label = { promotion: 'promoción', discount: 'descuento', both: 'promoción | descuento' }[benefit];
+      const detail = form.benefit_text?.trim();
+      const text = `Aplica ${label} por haber respondido la encuesta "${form.name}" por WhatsApp (${response.phone}).${detail ? ` Beneficio: ${detail}` : ''}`;
+      if (type === 'installation') await this.installations.addObservation(targetId, text, actor);
+      else if (this.processes) await this.processes.addObservation(type, targetId, text, actor);
+      else throw new Error('sin conexión con ms-ticket y ms-work');
+      return true;
+    } catch (error) {
+      const reason = String(error?.message ?? error);
+      this.log.warn(`Beneficio del formulario ${form.name} en ${type} ${targetId}: ${reason}`);
+      await this.mongo.whatsappFormResponses.updateOne(
+        { _id: response._id },
+        { $set: { benefit_noted_at: null, benefit_error: `No se creó la observación del beneficio: ${reason}` } },
+      );
+      return false;
+    }
+  }
+
   /** Asocia a mano una respuesta; sin target_id la vuelve a buscar por cédula o teléfono. */
   async link(id: string, body: LinkResponseDto, actorId: number) {
     const response = await this.mongo.whatsappFormResponses.findOne({ _id: toObjectId(id), delete_at: null });
@@ -453,11 +531,25 @@ export class FormsService {
     } else {
       resolution = await this.resolve(body.target_type, null, response.document, response.phone, Boolean(form?.require_document));
     }
+    const moved = response.target_type !== body.target_type || response.target_id !== resolution.target_id;
     await this.mongo.whatsappFormResponses.updateOne(
       { _id: response._id },
-      { $set: { target_type: body.target_type, ...resolution, update_at: new Date(), update_by: actorId } },
+      {
+        $set: {
+          target_type: body.target_type,
+          ...resolution,
+          // Pasó a otro proceso: el beneficio se registra en el nuevo.
+          ...(moved ? { benefit_noted_at: null, benefit_error: null } : {}),
+          update_at: new Date(),
+          update_by: actorId,
+        },
+      },
     );
-    const updated = await this.mongo.whatsappFormResponses.findOne({ _id: response._id });
+    let updated = await this.mongo.whatsappFormResponses.findOne({ _id: response._id });
+    if (form && updated) {
+      await this.noteBenefit(updated, form, actorId);
+      updated = await this.mongo.whatsappFormResponses.findOne({ _id: response._id });
+    }
     return (await this.withForms([updated!]))[0];
   }
 
@@ -572,6 +664,27 @@ export class FormsService {
     const taken = await this.mongo.whatsappForms.findOne({ name: name.trim(), delete_at: null, ...(except ? { _id: { $ne: except } } : {}) });
     if (taken) throw new Conflict(`Ya existe el formulario ${name.trim()}`);
   }
+}
+
+function cleanField(field: CreateFormDto['fields'][number]): FormField {
+  return normalizeOptions({ ...field, question: field.question?.trim() || null, helper_text: field.helper_text?.trim() || null } as FormField);
+}
+
+/**
+ * Mensaje final: agradecimiento, el beneficio y el texto del formulario. `registered`: dónde quedó registrado el
+ * beneficio; null si todavía no (p. ej. la cédula no tiene instalación). Null si el formulario no tiene nada que decir.
+ */
+export function closingMessage(form: Pick<WhatsappFormDoc, 'benefit_type' | 'benefit_text' | 'closing_text'>, registered: string | null): string | null {
+  const benefit = benefitLabel(form);
+  const closing = form.closing_text?.trim();
+  if (!benefit && !closing) return null;
+  return [
+    '✅ *¡Gracias por responder nuestra encuesta!*',
+    benefit
+      ? `🎁 *Por haberla respondido te aplica ${benefit}*\n${registered ? `Ya quedó registrado en tu ${registered}.` : 'Un asesor validará tus datos para aplicarlo.'}`
+      : null,
+    closing,
+  ].filter(Boolean).join('\n\n');
 }
 
 /** Error de validación de Meta en una línea. */
