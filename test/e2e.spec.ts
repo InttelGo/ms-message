@@ -1292,6 +1292,13 @@ describe('ms-message (e2e)', () => {
     expect(stored.content).toContain('Formulario respondido: Agenda instalación · Instalación 77');
     expect(stored.content).toContain('Horario: Tarde');
 
+    // Se cambia en Meta por fuera: "Actualizar desde Meta" lo trae a la tabla.
+    await mongo.db(DATABASE).collection('whatsapp_forms').updateOne({ meta_flow_id: 'flow-1' }, { $set: { status: 'DRAFT', published_at: null } });
+    const synced = await request(server).post('/api/v1/message/campaigns/forms/sync').set('X-User-Id', '7').expect(200);
+    expect(synced.body.data).toEqual({ checked: 1, changed: 1, failed: [] });
+    const refreshed = await mongo.db(DATABASE).collection('whatsapp_forms').findOne({ meta_flow_id: 'flow-1' });
+    expect(refreshed).toMatchObject({ status: 'PUBLISHED', published_at: expect.any(Date) });
+
     // Cliente sin instalación todavía: la respuesta queda con su cédula y se asocia a mano después.
     const token = `wf_${form.id}_desdeCampana1`;
     await reply('wamid.flow.2', { flow_token: token, documento: '88990011', horario });

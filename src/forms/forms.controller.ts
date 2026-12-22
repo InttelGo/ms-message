@@ -53,6 +53,13 @@ export class FormsController {
     return this.forms.list(query, body.filters);
   }
 
+  /** Trae de Meta el estado de todos los formularios que ya están allá. */
+  @Post('sync')
+  @HttpCode(200)
+  sync() {
+    return this.forms.sync();
+  }
+
   @Get(':id')
   get(@Param('id') id: string) {
     return this.forms.get(id);

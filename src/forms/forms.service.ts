@@ -249,6 +249,12 @@ export class FormsService {
   async publish(id: string, actorId: number) {
     const form = await this.raw(id);
     if (!form.meta_flow_id || form.status !== 'DRAFT') throw new Conflict('Primero envía el formulario a Meta (queda en borrador)');
+    // Pudo publicarse desde WhatsApp Manager: solo se trae el estado.
+    const remote = await this.meta.flow(form.meta_flow_id).catch(() => null);
+    if (String(remote?.status ?? '').toUpperCase() === 'PUBLISHED') {
+      await this.mongo.whatsappForms.updateOne({ _id: form._id }, { $set: { published_at: new Date(), update_by: actorId } });
+      return this.refresh(id);
+    }
     if (form.validation_errors?.length) throw new BadRequest(`Meta encontró errores: ${form.validation_errors.join('. ')}`);
     await this.meta.publishFlow(form.meta_flow_id);
     await this.mongo.whatsappForms.updateOne(
@@ -268,6 +274,26 @@ export class FormsService {
     return this.get(id);
   }
 
+  /**
+   * Estado de todos los formularios que ya están en Meta. Uno que falle (p. ej. borrado allá) no detiene a los demás; si
+   * fallan todos se devuelve el error de Meta.
+   */
+  async sync(): Promise<{ checked: number; changed: number; failed: { name: string; error: string }[] }> {
+    const rows = await this.mongo.whatsappForms.find({ delete_at: null, meta_flow_id: { $ne: null } }).toArray();
+    const failed: { name: string; error: string }[] = [];
+    let changed = 0;
+    for (const row of rows) {
+      try {
+        const fresh = await this.refresh(row._id.toHexString());
+        if (fresh.status !== row.status) changed++;
+      } catch (error) {
+        failed.push({ name: row.name, error: String(error?.message ?? error) });
+      }
+    }
+    if (rows.length > 0 && failed.length === rows.length) throw new ApiException(502, 'BAD_GATEWAY', `No se pudo consultar Meta: ${failed[0].error}`);
+    return { checked: rows.length - failed.length, changed, failed };
+  }
+
   /** Trae de Meta el estado, los errores de validación y el link de vista previa. */
   async refresh(id: string) {
     const form = await this.raw(id);
@@ -279,6 +305,8 @@ export class FormsService {
         $set: {
           status: String(remote?.status ?? form.status).toUpperCase(),
           validation_errors: (remote?.validation_errors ?? []).map(metaError),
+          // Publicado desde WhatsApp Manager: Meta no dice cuándo, queda la fecha en que se supo.
+          ...(String(remote?.status ?? '').toUpperCase() === 'PUBLISHED' && !form.published_at ? { published_at: new Date() } : {}),
           preview_url: remote?.preview?.preview_url ?? form.preview_url ?? null,
           update_at: new Date(),
         },
