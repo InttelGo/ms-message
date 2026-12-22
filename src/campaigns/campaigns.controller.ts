@@ -8,6 +8,8 @@ import { MAX_HEADER_IMAGE } from './media.storage';
 import { PageQuery } from '../common/pagination';
 import { SearchBody } from '../common/search';
 import {
+  AutoSendDto,
+  InstallationFinishedDto,
   CreateCampaignDto,
   CreateCategoryDto,
   CreateTemplateDto,
@@ -19,6 +21,7 @@ import {
   UpdateTemplateDto,
   UpdateVariableDto,
 } from './campaign.dto';
+import { AutoSendService } from './auto-send.service';
 import { CampaignsService } from './campaigns.service';
 import { MAX_IMPORT_FILE } from './audience-import';
 import { CategoriesService } from './categories.service';
@@ -30,7 +33,25 @@ export class TemplatesController {
   constructor(
     private readonly templates: TemplatesService,
     private readonly campaigns: CampaignsService,
+    private readonly autoSend: AutoSendService,
   ) {}
+
+  /** ms-installation avisa que el técnico finalizó: se envía la plantilla marcada para ese momento, si hay una. */
+  @Post('events/installation-finished')
+  @HttpCode(200)
+  installationFinished(@Body() body: InstallationFinishedDto, @ActorId() actorId: number) {
+    return this.autoSend.installationFinished(body.installation_id, actorId);
+  }
+
+  @Put(':id/auto-send')
+  configureAutoSend(@Param('id') id: string, @Body() body: AutoSendDto, @ActorId() actorId: number) {
+    return this.autoSend.configure(id, body.event ?? null, actorId);
+  }
+
+  @Get(':id/auto-sends')
+  autoSends(@Param('id') id: string) {
+    return this.autoSend.history(id);
+  }
 
   /**
    * Envía una plantilla aprobada a un solo número con los valores que llegan (ms-verification manda así el enlace

@@ -18,6 +18,7 @@ import type {
   ProductDoc,
   WhatsappFormDoc,
   WhatsappFormResponseDoc,
+  TemplateAutoSendDoc,
 } from './documents';
 import { ALL_SCHEMAS, COLLECTIONS, CollectionSchema } from './schemas';
 
@@ -93,6 +94,10 @@ export class MongoService implements OnModuleInit, OnApplicationShutdown {
   }
   get whatsappFormResponses(): Collection<WhatsappFormResponseDoc> {
     return this.db.collection<WhatsappFormResponseDoc>(COLLECTIONS.whatsapp_form_responses);
+  }
+
+  get templateAutoSends(): Collection<TemplateAutoSendDoc> {
+    return this.db.collection<TemplateAutoSendDoc>(COLLECTIONS.template_auto_sends);
   }
 
   /** Los flujos guardaban un solo `product_id`; ahora es la lista `product_ids` (vacía: todos). */

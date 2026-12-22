@@ -25,6 +25,7 @@ export const COLLECTIONS = {
   products: 'products',
   whatsapp_forms: 'whatsapp_forms',
   whatsapp_form_responses: 'whatsapp_form_responses',
+  template_auto_sends: 'template_auto_sends',
 } as const;
 
 const DATE_OR_NULL = { bsonType: ['date', 'null'] };
@@ -364,6 +365,9 @@ export const SENDABLE_HEADER_TYPES = ['NONE', 'TEXT', 'IMAGE'] as const;
 export const EDITABLE_HEADER_TYPES = ['NONE', 'TEXT', 'IMAGE', 'DOCUMENT'] as const;
 export const TEMPLATE_CATEGORIES = ['MARKETING', 'UTILITY', 'AUTHENTICATION'] as const;
 
+/** Momentos en que una plantilla se puede enviar sola. */
+export const TEMPLATE_EVENTS = ['installation_finished'] as const;
+
 export const campaignTemplateSchema: CollectionSchema = {
   collection: COLLECTIONS.campaign_templates,
   validator: {
@@ -384,6 +388,7 @@ export const campaignTemplateSchema: CollectionSchema = {
         footer_text: { bsonType: ['string', 'null'] },
         buttons: { bsonType: ['array', 'null'] },
         variable_ids: { bsonType: ['array', 'null'], items: { bsonType: 'objectId' } },
+        auto_send: { bsonType: ['string', 'null'], enum: [...TEMPLATE_EVENTS, null] },
         ...AUDIT,
       },
     },
@@ -648,6 +653,31 @@ export const whatsappFormResponseSchema: CollectionSchema = {
   ],
 };
 
+export const templateAutoSendSchema: CollectionSchema = {
+  collection: COLLECTIONS.template_auto_sends,
+  validator: {
+    $jsonSchema: {
+      bsonType: 'object',
+      required: ['event', 'target_id', 'template_id', 'status', 'create_at'],
+      properties: {
+        event: { bsonType: 'string', enum: [...TEMPLATE_EVENTS] },
+        target_id: { bsonType: ['int', 'long'] },
+        template_id: { bsonType: 'objectId' },
+        phone: { bsonType: ['string', 'null'] },
+        name: { bsonType: ['string', 'null'] },
+        status: { bsonType: 'string', enum: ['SENDING', 'SENT', 'FAILED'] },
+        message_id: { bsonType: ['string', 'null'] },
+        error: { bsonType: ['string', 'null'] },
+        ...AUDIT,
+      },
+    },
+  },
+  indexes: [
+    { keys: { event: 1, target_id: 1 }, options: { unique: true, name: 'uniq_template_auto_send' } },
+    { keys: { template_id: 1, create_at: -1 }, options: { name: 'idx_template_auto_send_template' } },
+  ],
+};
+
 export const ALL_SCHEMAS: CollectionSchema[] = [
   productSchema,
   areaSchema,
@@ -665,4 +695,5 @@ export const ALL_SCHEMAS: CollectionSchema[] = [
   quickResponseSchema,
   whatsappFormSchema,
   whatsappFormResponseSchema,
+  templateAutoSendSchema,
 ];

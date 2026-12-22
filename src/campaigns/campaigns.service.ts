@@ -552,7 +552,12 @@ export class CampaignsService {
    * Los huecos vacíos van como "-" porque Meta rechaza parámetros vacíos. Queda en el chat del cliente; si nunca ha
    * escrito, se crea.
    */
-  async sendDirect(body: SendTemplateDto, actorId: number): Promise<{ message_id: string; to: string; template: string }> {
+  async sendDirect(
+    body: SendTemplateDto,
+    actorId: number,
+    /** Envío automático: datos para las variables (como los de una campaña) y tokens de los botones de formulario. */
+    context?: { data: Record<string, unknown>; flow_tokens?: Record<number, string> },
+  ): Promise<{ message_id: string; to: string; template: string; product_id: ObjectId | null }> {
     const id = maybeObjectId(body.template);
     const filter: Filter<CampaignTemplateDoc> = id
       ? { _id: id, delete_at: null }
@@ -561,7 +566,8 @@ export class CampaignsService {
     if (!template) throw new NotFound(`La plantilla ${body.template} no existe`);
     if (template.status !== 'APPROVED') throw new BadRequest(`La plantilla ${template.name} no está aprobada por Meta (${template.status})`);
     const headerType = String(template.header_type ?? 'NONE').toUpperCase();
-    if (['IMAGE', 'VIDEO'].includes(headerType)) {
+    const image = context && headerType === 'IMAGE' ? template.header_image : null;
+    if (['IMAGE', 'VIDEO'].includes(headerType) && !image) {
       throw new BadRequest('El envío directo no admite plantillas con imagen o video en el encabezado');
     }
     // Plantillas con documento en el encabezado: el archivo llega en el cuerpo (base64) y se sube a Meta.
@@ -583,10 +589,10 @@ export class CampaignsService {
     };
     // Con `values` y variables en la plantilla, cada {{n}} toma el valor de su variable (por su origin_field): así en la
     // plantilla se elige qué dato va en cada hueco. Sin ellas, los valores van en orden (header, body, buttons).
-    const variables = body.values ? await this.templates.variablesOf(template) : [];
+    const variables = body.values || context ? await this.templates.variablesOf(template) : [];
     const byName = variables.length > 0;
     const params: TemplateParameters = byName
-      ? resolveParameters(variables, { data: { request: body.values } } as any, null, template)
+      ? resolveParameters(variables, { data: { ...context?.data, request: body.values } } as any, null, template)
       : {
           header: String(template.header_type ?? 'NONE').toUpperCase() === 'TEXT' ? fill(body.header, countParameters(template.header_text), 'el encabezado') : [],
           body: fill(body.body, countParameters(template.body_text), 'el cuerpo'),
@@ -604,6 +610,8 @@ export class CampaignsService {
       params.buttons![index] = value;
     });
 
+    if (context?.flow_tokens) params.flow_tokens = context.flow_tokens;
+
     const product = body.product_id ? await this.products.byId(toObjectId(body.product_id, 'product_id')) : await this.products.defaultProduct();
     if (body.product_id && !product) throw new NotFound(`Producto ${body.product_id} no existe`);
     const from = product?.phone_number_id ?? (this.config.meta.number_id || null);
@@ -613,6 +621,10 @@ export class CampaignsService {
       if (document) {
         const mediaId = await this.meta.uploadMedia({ buffer: document.buffer, mimetype: 'application/pdf', originalname: document.filename }, from);
         params.header_media = { id: mediaId, filename: document.filename };
+      }
+      if (image) {
+        const buffer = await this.storage.read(image);
+        params.header_media = { id: await this.meta.uploadMedia({ buffer, mimetype: image.mime_type, originalname: image.name || 'imagen' }, from) };
       }
       directPayload = templatePayload(template, params);
       wamid = await this.meta.send({ to, ...directPayload }, from);
@@ -639,7 +651,7 @@ export class CampaignsService {
         this.log.warn(`No se guardó la plantilla en el chat ${to}: ${error.message}`);
       }
     }
-    return { message_id: wamid, to, template: template.name };
+    return { message_id: wamid, to, template: template.name, product_id: product?._id ?? null };
   }
 
   /**

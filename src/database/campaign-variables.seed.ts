@@ -48,6 +48,7 @@ export const CAMPAIGN_VARIABLES: CampaignVariableSeed[] = [
   { name: 'transaccion_pagador', origin_type: 'transaction', origin_field: 'payer_name', default_value: null, description: 'Nombre de quien realizó la última transacción' },
   { name: 'transaccion_pagador_documento', origin_type: 'transaction', origin_field: 'payer_identification', default_value: null, description: 'Documento de quien realizó la última transacción' },
   // Última instalación del cliente (por cédula), último ticket y última tarea del servicio, en cualquier estado.
+  { name: 'instalacion_nombre', origin_type: 'installation', origin_field: 'full_name', default_value: 'cliente', description: 'Nombre del cliente registrado en su última instalación' },
   { name: 'instalacion_numero', origin_type: 'installation', origin_field: 'id', default_value: null, description: 'Número de la última instalación del cliente' },
   { name: 'instalacion_estado', origin_type: 'installation', origin_field: 'status', default_value: null, description: 'Estado de la última instalación del cliente' },
   { name: 'instalacion_fecha', origin_type: 'installation', origin_field: 'date', default_value: null, description: 'Fecha programada de la última instalación del cliente' },

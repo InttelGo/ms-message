@@ -11,10 +11,11 @@ const BATCH = 1000;
 export const PROCESS_ORIGINS = ['installation', 'ticket', 'work'] as const;
 export type ProcessOrigin = (typeof PROCESS_ORIGINS)[number];
 
-interface LastProcess {
+export interface LastProcess {
   id: number;
   /** Solo instalaciones: se buscan por la cédula del cliente (no guardan el servicio). */
   identification?: string | null;
+  full_name?: string | null;
   service_id?: number | null;
   status?: string | null;
   type?: string | null;
@@ -59,7 +60,7 @@ export function processSnapshot(origin: ProcessOrigin, row: LastProcess, userNam
     assistant: userName(row.assistant_by),
     created: instantDay(row.create_at),
     ...(origin === 'installation'
-      ? { files_date: instantDay(row.files_at), address: row.address ?? null, address_complement: row.address_complement ?? null }
+      ? { full_name: row.full_name?.trim() || null, files_date: instantDay(row.files_at), address: row.address ?? null, address_complement: row.address_complement ?? null }
       : { type: row.type ?? null, end_date: instantDay(row.end_at) }),
   };
 }

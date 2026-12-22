@@ -157,6 +157,13 @@ function stub(req: IncomingMessage, res: ServerResponse, raw: string): void {
   if (url.pathname === '/graph/flow-1' && req.method === 'GET') {
     return json(200, { id: 'flow-1', status: flowPublished ? 'PUBLISHED' : 'DRAFT', validation_errors: [], preview: { preview_url: 'https://business.facebook.com/wa/manage/flows/flow-1/preview' } });
   }
+  // La 90 la finalizó el técnico 7; la 91 no tiene celular.
+  if (url.pathname === '/api/v1/installation/90') {
+    return json(200, { success: true, data: { id: 90, identification: '5551', full_name: 'Rosa Gil', phones: '6012345678 - 311 222 3344', status: { description: 'PENDIENTE APROBACION' }, installation_at: '2026-12-22T13:30:00Z', operator_by: 7, address: 'CALLE 9' } });
+  }
+  if (url.pathname === '/api/v1/installation/91') {
+    return json(200, { success: true, data: { id: 91, identification: '5552', full_name: 'Sin Celular', phones: '6012345678', status: { description: 'PENDIENTE APROBACION' } } });
+  }
   // ms-installation: instalación 77 de la cédula 1032456789.
   if (url.pathname === '/api/v1/installation/latest' && req.method === 'POST') {
     const found = (body?.identifications ?? []).includes('1032456789') ? [{ id: 77, identification: '1032456789' }] : [];
@@ -1376,6 +1383,55 @@ describe('ms-message (e2e)', () => {
     await until(() => closings().length === 3);
     expect(observations()).toHaveLength(1);
     expect(closings()[2].body.text.body).toContain('Un asesor validará tus datos');
+  });
+
+  it('envía sola la plantilla al finalizar la instalación, una vez, y la encuesta queda en esa instalación', async () => {
+    const server = app.getHttpServer();
+    const base = '/api/v1/message/campaigns/templates';
+    const db = mongo.db(DATABASE);
+    const actor = { 'X-User-Id': '7' };
+    const finished = async (installation_id: number) => (await request(server).post(`${base}/events/installation-finished`).set(actor).send({ installation_id }).expect(200)).body.data;
+    // Sin plantilla elegida no se envía nada.
+    expect(await finished(90)).toMatchObject({ sent: false });
+    expect(await db.collection('template_auto_sends').countDocuments()).toBe(0);
+
+    const form = await db.collection('whatsapp_forms').findOne({ name: 'Encuesta de instalación' });
+    await db.collection('whatsapp_forms').updateOne({ _id: form!._id }, { $set: { status: 'PUBLISHED' } });
+    const variables = await Promise.all(['instalacion_nombre', 'instalacion_fecha', 'instalacion_tecnico', 'instalacion_numero'].map((name) => db.collection('campaign_variables').findOne({ name })));
+    const created = await request(server).post(base).set(actor).send({
+      name: 'encuesta_instalacion', category: 'MARKETING', body_text: 'Hola {{1}}, instalación del {{2}} por {{3}} (#{{4}})',
+      buttons: [{ type: 'FLOW', text: 'Responder', form_id: form!._id.toHexString() }], variable_ids: variables.map((item) => item!._id.toHexString()),
+    }).expect(201);
+    const id = created.body.data.id;
+    const choose = (event: string | null, template = id) => request(server).put(`${base}/${template}/auto-send`).set(actor).send({ event });
+    expect((await choose('installation_finished')).status).toBe(400); // sin aprobar
+    await db.collection('campaign_templates').updateOne({ _id: new ObjectId(id) }, { $set: { status: 'APPROVED' } });
+    expect((await choose('otro')).status).toBe(400);
+    expect((await choose('installation_finished').expect(200)).body.data.auto_send).toBe('installation_finished');
+
+    // Dos avisos a la vez (el técnico reintenta con mala señal): sale un solo mensaje.
+    const results = await Promise.all([finished(90), finished(90)]);
+    expect(results.filter((item) => item.sent)).toHaveLength(1);
+    const messages = calls.filter((call) => /messages$/.test(call.path) && call.body?.template?.name === 'encuesta_instalacion');
+    expect(messages).toHaveLength(1);
+    expect(messages[0].body.to).toBe('573112223344');
+    const [text, button] = messages[0].body.template.components;
+    expect(text.parameters.map((item: any) => item.text)).toEqual(['Rosa Gil', '22/12/2026', 'Laura Gómez', '90']);
+    const token = button.parameters[0].action.flow_token;
+    expect(await db.collection('whatsapp_form_responses').findOne({ flow_token: token })).toMatchObject({ status: 'SENT', target_type: 'installation', target_id: 90, target_label: 'Rosa Gil' });
+
+    // Sin celular: queda la falla a la vista y se puede reintentar.
+    expect(await finished(91)).toMatchObject({ sent: false, reason: 'La instalación no tiene un celular registrado' });
+    expect(await finished(91)).toMatchObject({ sent: false, reason: 'La instalación no tiene un celular registrado' });
+    const history = (await request(server).get(`${base}/${id}/auto-sends`).expect(200)).body.data.items;
+    expect(history.map((item: any) => [item.target_id, item.status])).toEqual(expect.arrayContaining([[90, 'SENT'], [91, 'FAILED']]));
+
+    // Otra plantilla toma ese momento: la primera deja de enviarse.
+    const other = await db.collection('campaign_templates').findOne({ name: 'promo_internet' });
+    await choose('installation_finished', other!._id.toHexString()).expect(200);
+    expect(await db.collection('campaign_templates').countDocuments({ auto_send: 'installation_finished' })).toBe(1);
+    await choose(null, other!._id.toHexString()).expect(200);
+    expect(await db.collection('campaign_templates').countDocuments({ auto_send: 'installation_finished' })).toBe(0);
   });
 
   it('responde los errores con el sobre estándar', async () => {

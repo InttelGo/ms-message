@@ -29,6 +29,11 @@ export class InstallationClient {
     }
   }
 
+  /** La instalación completa como la da ms-installation. Lanza si no existe o no responde. */
+  detail(id: number): Promise<any> {
+    return callService<any>('ms-installation', `${this.base()}/${id}`, { timeout_ms: this.config.services.timeout_ms });
+  }
+
   /**
    * Última instalación con esa cédula (la que ms-installation guarda en `identification`), o null si el cliente
    * todavía no tiene instalación.

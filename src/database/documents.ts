@@ -243,6 +243,24 @@ export interface CampaignTemplateDoc extends Audit {
   footer_text: string | null;
   buttons: TemplateButton[];
   variable_ids: ObjectId[];
+  /** Momento en que se envía sola (una plantilla por momento); null: no se envía sola. */
+  auto_send?: TemplateEvent | null;
+}
+
+/** installation_finished: el técnico finaliza la instalación desde su app. */
+export type TemplateEvent = 'installation_finished';
+
+/** Envío automático de una plantilla: uno por momento y proceso, para no repetirle el mensaje al cliente. */
+export interface TemplateAutoSendDoc extends Audit {
+  _id: ObjectId;
+  event: TemplateEvent;
+  target_id: number;
+  template_id: ObjectId;
+  phone: string | null;
+  name: string | null;
+  status: 'SENDING' | 'SENT' | 'FAILED';
+  message_id: string | null;
+  error: string | null;
 }
 
 export interface CampaignVariableDoc extends Audit {

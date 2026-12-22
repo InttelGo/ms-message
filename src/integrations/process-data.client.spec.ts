@@ -27,17 +27,17 @@ describe('ProcessDataClient', () => {
     const calls: Record<string, unknown> = {};
     jest.spyOn(global, 'fetch' as any).mockImplementation(async (url: any, init: any) => {
       calls[String(url)] = JSON.parse(init.body);
-      if (String(url).startsWith('http://inst')) return ok([{ id: 7, identification: '1001', status: 'FINALIZADA', installation_at: '2026-12-23T13:30:00Z', address: 'CALLE 1', operator_by: 9 }]);
+      if (String(url).startsWith('http://inst')) return ok([{ id: 7, identification: '1001', full_name: 'Ana Pérez', status: 'FINALIZADA', installation_at: '2026-12-23T13:30:00Z', address: 'CALLE 1', operator_by: 9 }]);
       if (String(url).startsWith('http://work')) return ok([{ id: 8, service_id: 50, type: 'Traslado Externo', status: 'Pendiente', reserved_at: '2026-12-24T05:00:00Z' }]);
       throw new Error('caído');
     });
-    const variables = [variable('installation', 'id'), variable('installation', 'date'), variable('installation', 'time'), variable('installation', 'technician'), variable('work', 'type'), variable('work', 'time'), variable('ticket', 'id')];
+    const variables = [variable('installation', 'full_name'), variable('installation', 'id'), variable('installation', 'date'), variable('installation', 'time'), variable('installation', 'technician'), variable('work', 'type'), variable('work', 'time'), variable('ticket', 'id')];
     const recipients = [member(50, '1001'), member(60, '2002')];
     await new ProcessDataClient(config, users).attach(recipients, variables);
     expect(calls['http://inst/api/v1/installation/latest']).toEqual({ identifications: ['1001', '2002'] });
     expect(calls['http://work/api/v1/work/latest']).toEqual({ service_ids: [50, 60] });
     // ms-ticket caído: solo esa variable queda sin dato.
-    expect(resolveParameters(variables, recipients[0]).body).toEqual(['7', '23/12/2026', '8:30 a. m.', 'Luis Gómez', 'Traslado Externo', '-', '-']);
-    expect(resolveParameters(variables, recipients[1]).body).toEqual(['-', '-', '-', '-', '-', '-', '-']);
+    expect(resolveParameters(variables, recipients[0]).body).toEqual(['Ana Pérez', '7', '23/12/2026', '8:30 a. m.', 'Luis Gómez', 'Traslado Externo', '-', '-']);
+    expect(resolveParameters(variables, recipients[1]).body).toEqual(['-', '-', '-', '-', '-', '-', '-', '-']);
   });
 });

@@ -15,6 +15,12 @@ export function phoneVariants(waId: string, countryCode: string): string[] {
   return [...variants];
 }
 
+/** Primer celular colombiano de un texto con uno o varios teléfonos ("601 234 5678 - 300 111 2233"), o null. */
+export function firstMobile(text: unknown): string | null {
+  const match = /(?<!\d)(?:\+?57[\s-]*)?(3\d{2}[\s.]?\d{3}[\s.]?\d{4})(?!\d)/.exec(String(text ?? ''));
+  return match ? digits(match[1]) : null;
+}
+
 /** Número local o internacional → wa_id (con indicativo, sin +). Nulo si no parece un teléfono. */
 export function toWaId(phone: unknown, countryCode: string): string | null {
   const value = digits(phone);

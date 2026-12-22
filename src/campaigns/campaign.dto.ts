@@ -18,7 +18,7 @@ import {
   IsUrl,
   ValidateIf,
 } from 'class-validator';
-import { EDITABLE_HEADER_TYPES, RECIPIENT_STATUSES, TEMPLATE_CATEGORIES, VARIABLE_COMPONENTS, VARIABLE_ORIGINS } from '../database/schemas';
+import { EDITABLE_HEADER_TYPES, RECIPIENT_STATUSES, TEMPLATE_CATEGORIES, TEMPLATE_EVENTS, VARIABLE_COMPONENTS, VARIABLE_ORIGINS } from '../database/schemas';
 
 // ─── Plantillas ─────────────────────────────────────────────────────────────
 
@@ -317,4 +317,17 @@ export class RecipientQuery {
   @IsOptional()
   @IsIn([...RECIPIENT_STATUSES])
   status?: (typeof RECIPIENT_STATUSES)[number];
+}
+
+/** Momento en que la plantilla se envía sola; null la quita. */
+export class AutoSendDto {
+  @IsOptional()
+  @IsIn([...TEMPLATE_EVENTS])
+  event?: (typeof TEMPLATE_EVENTS)[number] | null;
+}
+
+export class InstallationFinishedDto {
+  @IsInt()
+  @Min(1)
+  installation_id: number;
 }
