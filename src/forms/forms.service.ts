@@ -15,7 +15,7 @@ import { ProcessClient } from '../integrations/process.client';
 import { ServiceClient } from '../integrations/service.client';
 import { UserClient } from '../integrations/user.client';
 import { ProductsService } from '../products/products.service';
-import { formMetrics, MetricsResponse } from './form-metrics';
+import { formAverage, formMetrics, MetricsResponse } from './form-metrics';
 import { CreateFormDto, FormMetricsQuery, LinkResponseDto, SendFormDto, UpdateFormDto } from './forms.dto';
 import { benefitLabel, buildFlowJson, cleanDocument, DOCUMENT_KEY, FLOW_SCREEN, normalizeOptions, readableAnswers, validateForm } from './flow-json';
 import { formIdOfToken, newFlowToken } from './flow-token';
@@ -104,10 +104,48 @@ export class FormsService {
 
   // ─── Formularios ──────────────────────────────────────────────────────────
 
-  async list(query: PageQuery, filters?: SearchFilter[]): Promise<Page<WhatsappFormDoc>> {
+  /** Cada formulario con cuántos se han enviado, cuántos clientes han respondido y su promedio general. */
+  async list(query: PageQuery, filters?: SearchFilter[]): Promise<Page<WhatsappFormDoc & { sent_count: number; answered_count: number; average: number | null; average_max: number | null }>> {
     const filter = { $and: [{ delete_at: null }, buildFilter(filters, FORM_COLUMNS)] } as Filter<WhatsappFormDoc>;
     const page = await paginate(this.mongo.whatsappForms, filter, query, FORM_PAGE);
-    return { ...page, items: await this.users.attach(page.items) };
+    const [counts, averages] = await Promise.all([this.countsOf(page.items.map((form) => form._id)), this.averagesOf(page.items)]);
+    const items = page.items.map((form) => {
+      const id = form._id.toHexString();
+      return { ...form, ...(counts.get(id) ?? { sent_count: 0, answered_count: 0 }), ...averages.get(id)! };
+    });
+    return { ...page, items: await this.users.attach(items) };
+  }
+
+  /** Enviados (los de campañas no quedan registrados) y respondidos, también los que respondieron sin envío registrado. */
+  private async countsOf(ids: ObjectId[]): Promise<Map<string, { sent_count: number; answered_count: number }>> {
+    if (!ids.length) return new Map();
+    // En Mongo null < cualquier fecha, y un campo que falta también es menor.
+    const has = (field: string) => ({ $sum: { $cond: [{ $gt: [`$${field}`, null] }, 1, 0] } });
+    const rows = await this.mongo.whatsappFormResponses
+      .aggregate<{ _id: ObjectId; sent_count: number; answered_count: number }>([
+        { $match: { form_id: { $in: ids }, delete_at: null } },
+        { $group: { _id: '$form_id', sent_count: has('sent_at'), answered_count: has('answered_at') } },
+      ])
+      .toArray();
+    return new Map(rows.map(({ _id, ...counts }) => [_id.toHexString(), counts]));
+  }
+
+  /** Promedio general de cada formulario; solo se leen las respuestas de los que tienen preguntas de calificación. */
+  private async averagesOf(forms: WhatsappFormDoc[]): Promise<Map<string, { average: number | null; average_max: number | null }>> {
+    const rated = forms.filter((form) => formAverage(form, []).scale).map((form) => form._id);
+    const answers = new Map<string, Pick<WhatsappFormResponseDoc, 'answers'>[]>(forms.map((form) => [form._id.toHexString(), []]));
+    if (rated.length) {
+      const rows = this.mongo.whatsappFormResponses
+        .find({ form_id: { $in: rated }, delete_at: null, answered_at: { $ne: null } })
+        .project<Pick<WhatsappFormResponseDoc, 'form_id' | 'answers'>>({ form_id: 1, answers: 1 });
+      for await (const row of rows) answers.get(row.form_id!.toHexString())?.push(row);
+    }
+    return new Map(
+      forms.map((form) => {
+        const { average, scale } = formAverage(form, answers.get(form._id.toHexString())!);
+        return [form._id.toHexString(), { average, average_max: scale?.max ?? null }];
+      }),
+    );
   }
 
   /** Para escoger en plantillas y envíos: los que ya están en Meta (publicados o en borrador para probar). */

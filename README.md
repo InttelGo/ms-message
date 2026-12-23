@@ -461,6 +461,8 @@ Conversaciones: `GET /conversations` y `GET /conversations/status` aceptan `prod
 
 Body: `name` (`^[a-z0-9_]+$`, **obligatorio**), `language` (`es`), `category` (`MARKETING`, `UTILITY`, `AUTHENTICATION`, **obligatorio**), `header_type` (`NONE`, `TEXT`, `IMAGE`; las sincronizadas de Meta con `VIDEO`, `DOCUMENT` o `LOCATION` no se pueden usar en campañas), `header_text`, `body_text` (**obligatorio**, con `{{1}}`, `{{2}}`…), `footer_text`, `buttons` (`[{ type: QUICK_REPLY | URL | PHONE_NUMBER, text, url?, phone_number? }]`), `variable_ids`.
 
+`GET /api/v1/message/campaigns/forms` y `POST …/forms/search` traen en cada formulario `sent_count` (envíos registrados; los de campañas no) y `answered_count` (respondidos, con o sin envío registrado), `average` (promedio general, el mismo de las métricas) y `average_max` (nota máxima de su escala); los dos `null` si no tiene preguntas de calificación.
+
 #### Métricas de un formulario — `GET /api/v1/message/campaigns/forms/{id}/metrics`
 
 `from` y `to` opcionales (`AAAA-MM-DD`, días de Colombia incluidos los dos; sin fechas, todo). Responde envíos y cuántos respondieron (`sent`; los de campañas no quedan registrados como enviados), promedio general (`average` en la `scale` más usada del formulario), `satisfied` (calificaciones altas, 0 a 1), `low_responses`, `fields` por pregunta (`scale` con promedio, `options` con conteo, `number`), `series` por día, semana o mes, y `comments`: los textos largos agrupados por `topics` (temas fijos en `form-metrics.ts`) y `words` (sin tildes, plurales ni género, y sin palabras vacías). Una pregunta cuenta como calificación si sus opciones empiezan por números seguidos ("1 - Muy malo").

@@ -152,16 +152,9 @@ const nextBucket = (bucket: string, interval: 'day' | 'week' | 'month'): string 
   return date.toISOString().slice(0, 10);
 };
 
-/** Reporte de un formulario: promedios por pregunta, evolución y de qué hablan los comentarios. */
-export function formMetrics(form: Pick<WhatsappFormDoc, 'fields'>, responses: MetricsResponse[]): FormMetrics {
-  const fields = form.fields.map(normalizeOptions);
+/** Escala del formulario y las calificaciones que dio cada respuesta en ella. */
+function scorerOf(fields: FormField[]): { scale: FormMetrics['scale']; scoresOf: (response: Pick<MetricsResponse, 'answers'>) => number[] } {
   const scales = new Map(fields.map((field) => [field.key, scaleOf(field)]));
-
-  const fieldMetrics = fields.flatMap((field) => {
-    const metrics = metricsOfField(field, scales.get(field.key) ?? null, responses);
-    return metrics ? [metrics] : [];
-  });
-
   // El promedio general solo junta preguntas de la misma escala: un 5 de 5 no se promedia con un 5 de 10.
   const ranges = [...scales.values()].filter(Boolean).map((scores) => {
     const values = [...scores!.values()];
@@ -172,11 +165,31 @@ export function formMetrics(form: Pick<WhatsappFormDoc, 'fields'>, responses: Me
   const scored = scale
     ? [...scales.entries()].filter(([, scores]) => scores && Math.min(...scores.values()) === scale.min && Math.max(...scores.values()) === scale.max)
     : [];
-  const scoresOf = (response: MetricsResponse): number[] =>
+  const scoresOf = (response: Pick<MetricsResponse, 'answers'>): number[] =>
     scored.flatMap(([key, scores]) => {
       const score = scores!.get(String(response.answers?.[key] ?? ''));
       return score === undefined ? [] : [score];
     });
+  return { scale, scoresOf };
+}
+
+/** Promedio general de un formulario, el mismo del reporte; null en `scale` si no tiene preguntas de calificación. */
+export function formAverage(form: Pick<WhatsappFormDoc, 'fields'>, responses: Pick<MetricsResponse, 'answers'>[]): Pick<FormMetrics, 'scale' | 'average'> {
+  const { scale, scoresOf } = scorerOf(form.fields.map(normalizeOptions));
+  return { scale, average: mean(responses.flatMap(scoresOf)) };
+}
+
+/** Reporte de un formulario: promedios por pregunta, evolución y de qué hablan los comentarios. */
+export function formMetrics(form: Pick<WhatsappFormDoc, 'fields'>, responses: MetricsResponse[]): FormMetrics {
+  const fields = form.fields.map(normalizeOptions);
+  const scales = new Map(fields.map((field) => [field.key, scaleOf(field)]));
+
+  const fieldMetrics = fields.flatMap((field) => {
+    const metrics = metricsOfField(field, scales.get(field.key) ?? null, responses);
+    return metrics ? [metrics] : [];
+  });
+
+  const { scale, scoresOf } = scorerOf(fields);
   const rows = responses.map((response) => ({ response, scores: scoresOf(response) }));
   const all = rows.flatMap((row) => row.scores);
   const position = (score: number) => (scale && scale.max > scale.min ? (score - scale.min) / (scale.max - scale.min) : 0);

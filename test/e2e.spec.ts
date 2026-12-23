@@ -1273,7 +1273,7 @@ describe('ms-message (e2e)', () => {
 
     // GET /campaigns/forms no cae en GET /campaigns/:id.
     const list = await request(server).get('/api/v1/message/campaigns/forms').expect(200);
-    expect(list.body.data.items.map((item: any) => item.name)).toContain('Agenda instalación');
+    expect(list.body.data.items.find((item: any) => item.name === 'Agenda instalación')).toMatchObject({ sent_count: 0, answered_count: 0 });
 
     const submitted = await request(server).post(`/api/v1/message/campaigns/forms/${form.id}/submit`).set('X-User-Id', '7').expect(200);
     expect(submitted.body.data).toMatchObject({ status: 'DRAFT', meta_flow_id: 'flow-1' });
@@ -1337,6 +1337,10 @@ describe('ms-message (e2e)', () => {
     expect(linked.body.data).toMatchObject({ status: 'LINKED', target_id: 77, match: 'manual' });
     expect(linked.body.data.note).toContain('no es la de la instalación');
 
+    // Uno enviado y respondido, y otro respondido sin envío registrado.
+    const counted = await request(server).post('/api/v1/message/campaigns/forms/search').send({ filters: [{ column: 'name', value: 'Agenda' }] }).expect(200);
+    expect(counted.body.data.items[0]).toMatchObject({ sent_count: 1, answered_count: 2, average: null, average_max: null });
+
     const metrics = await request(server).get(`/api/v1/message/campaigns/forms/${form.id}/metrics`).expect(200);
     expect(metrics.body.data).toMatchObject({ form: { name: 'Agenda instalación' }, sent: { total: 1, answered: 1 }, answered: 2, average: null, scale: null });
     expect(metrics.body.data.fields[0]).toMatchObject({ key: 'horario', kind: 'options', answered: 2 });
@@ -1394,6 +1398,8 @@ describe('ms-message (e2e)', () => {
     expect(closings()[0].body.text.body).toContain('te aplica un descuento: 10% en tu próxima factura');
     expect(closings()[0].body.text.body).toContain('Ya quedó registrado en tu instalación #77');
     expect(closings()[0].body.text.body).toContain('302-213-91-06');
+    const rated = (await request(server).get(`${forms}?limit=100`).expect(200)).body.data.items.find((item: any) => item.id === form.id);
+    expect(rated).toMatchObject({ sent_count: 2, answered_count: 1, average: 5, average_max: 5 });
 
     // Otra respuesta de la misma instalación: no se repite la observación.
     await reply('wamid.survey.2', `wf_${form.id}_desdeCampana2`, '1032456789');

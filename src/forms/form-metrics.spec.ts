@@ -1,6 +1,6 @@
 import { ObjectId } from 'mongodb';
 import { FORMS } from '../database/forms.seed';
-import { formMetrics, isEmptyComment, scaleOf, wordRoot } from './form-metrics';
+import { formAverage, formMetrics, isEmptyComment, scaleOf, wordRoot } from './form-metrics';
 
 const survey = FORMS[0];
 const response = (day: string, answers: Record<string, unknown>) => ({
@@ -30,6 +30,13 @@ describe('Métricas de formularios de WhatsApp', () => {
         { date: '2026-12-22', answered: 1, average: 1.5 },
       ],
     });
+  });
+
+  it('el promedio de la tabla es el mismo del reporte', () => {
+    const rows = [response('2026-12-20', { instalacion: '5', asesoramiento: '4' }), response('2026-12-22', { instalacion: '2' })];
+    expect(formAverage(survey, rows)).toEqual({ scale: { min: 1, max: 5 }, average: formMetrics(survey, rows).average });
+    expect(formAverage(survey, [])).toEqual({ scale: { min: 1, max: 5 }, average: null });
+    expect(formAverage({ fields: [] }, rows)).toEqual({ scale: null, average: null });
   });
 
   it('agrupa por semana y por mes cuando el rango es largo', () => {
