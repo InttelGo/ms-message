@@ -18,6 +18,17 @@ import {
 import { FLOW_CATEGORIES, FORM_BENEFIT_TYPES, FORM_FIELD_TYPES, FORM_TARGET_TYPES } from '../database/schemas';
 import { BENEFIT_MAX, CLOSING_MAX, INTRO_MAX, QUESTION_MAX, SEND_TEXT_MAX, SUBMIT_MAX, TITLE_MAX } from './flow-json';
 
+/** Rango del reporte, días de Colombia incluidos los dos. Sin fechas: todo. */
+export class FormMetricsQuery {
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'from debe ser AAAA-MM-DD' })
+  from?: string;
+
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'to debe ser AAAA-MM-DD' })
+  to?: string;
+}
+
 export class FormFieldOptionDto {
   @IsOptional()
   @IsString()

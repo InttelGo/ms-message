@@ -4,7 +4,7 @@ import { APP_CONFIG, AppConfig } from '../config/env';
 import { ApiException, BadRequest, Conflict, NotFound } from '../common/exceptions';
 import { maybeObjectId, toObjectId } from '../common/object-id';
 import { Page, PageQuery, paginate } from '../common/pagination';
-import { AUDIT_COLUMNS, buildFilter, SearchFilter } from '../common/search';
+import { AUDIT_COLUMNS, buildFilter, dayRange, SearchFilter } from '../common/search';
 import type { FormField, FormTargetType, ProductDoc, WhatsappFormDoc, WhatsappFormResponseDoc } from '../database/documents';
 import { MongoService } from '../database/mongo.service';
 import { ConversationsService } from '../conversations/conversations.service';
@@ -15,7 +15,8 @@ import { ProcessClient } from '../integrations/process.client';
 import { ServiceClient } from '../integrations/service.client';
 import { UserClient } from '../integrations/user.client';
 import { ProductsService } from '../products/products.service';
-import { CreateFormDto, LinkResponseDto, SendFormDto, UpdateFormDto } from './forms.dto';
+import { formMetrics, MetricsResponse } from './form-metrics';
+import { CreateFormDto, FormMetricsQuery, LinkResponseDto, SendFormDto, UpdateFormDto } from './forms.dto';
 import { benefitLabel, buildFlowJson, cleanDocument, DOCUMENT_KEY, FLOW_SCREEN, normalizeOptions, readableAnswers, validateForm } from './flow-json';
 import { formIdOfToken, newFlowToken } from './flow-token';
 
@@ -444,6 +445,31 @@ export class FormsService {
     const filter = { $and: [{ delete_at: null }, buildFilter(filters, RESPONSE_COLUMNS)] } as Filter<WhatsappFormResponseDoc>;
     const page = await paginate(this.mongo.whatsappFormResponses, filter, query, RESPONSE_PAGE);
     return { ...page, items: await this.users.attach(await this.withForms(page.items)) };
+  }
+
+  /**
+   * Reporte de un formulario. El rango aplica a la fecha de la respuesta; en `sent`, a la del envío: cuántos se enviaron
+   * esos días y cuántos de esos ya respondieron (los que salen en una campaña no quedan registrados como enviados).
+   */
+  async metrics(id: string, query: FormMetricsQuery) {
+    const form = await this.raw(id);
+    const range: Record<string, Date> = {};
+    if (query.from) range.$gte = dayRange(query.from).start;
+    if (query.to) range.$lt = dayRange(query.to).end;
+    if (range.$gte && range.$lt && range.$gte >= range.$lt) throw new BadRequest('La fecha inicial es posterior a la final');
+    const inRange = Object.keys(range).length ? range : { $ne: null };
+    const base = { form_id: form._id, delete_at: null };
+    const [responses, sent, replied] = await Promise.all([
+      this.mongo.whatsappFormResponses
+        .find({ ...base, answered_at: inRange } as Filter<WhatsappFormResponseDoc>)
+        .project<MetricsResponse>({ answers: 1, answered_at: 1, target_type: 1, target_id: 1, target_label: 1 })
+        .toArray(),
+      this.mongo.whatsappFormResponses.countDocuments({ ...base, sent_at: inRange } as Filter<WhatsappFormResponseDoc>),
+      this.mongo.whatsappFormResponses.countDocuments({
+        $and: [{ ...base, sent_at: inRange }, { answered_at: { $ne: null } }],
+      } as Filter<WhatsappFormResponseDoc>),
+    ]);
+    return { form: { id: form._id.toHexString(), name: form.name }, sent: { total: sent, answered: replied }, ...formMetrics(form, responses) };
   }
 
   /**

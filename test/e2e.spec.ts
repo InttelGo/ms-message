@@ -1336,6 +1336,15 @@ describe('ms-message (e2e)', () => {
       .expect(200);
     expect(linked.body.data).toMatchObject({ status: 'LINKED', target_id: 77, match: 'manual' });
     expect(linked.body.data.note).toContain('no es la de la instalación');
+
+    const metrics = await request(server).get(`/api/v1/message/campaigns/forms/${form.id}/metrics`).expect(200);
+    expect(metrics.body.data).toMatchObject({ form: { name: 'Agenda instalación' }, sent: { total: 1, answered: 1 }, answered: 2, average: null, scale: null });
+    expect(metrics.body.data.fields[0]).toMatchObject({ key: 'horario', kind: 'options', answered: 2 });
+    expect(metrics.body.data.fields[0].options.map((option: any) => option.count)).toEqual([0, 2]);
+    const past = await request(server).get(`/api/v1/message/campaigns/forms/${form.id}/metrics?from=2020-01-01&to=2020-01-31`).expect(200);
+    expect(past.body.data).toMatchObject({ answered: 0, sent: { total: 0, answered: 0 }, series: { points: [] } });
+    await request(server).get(`/api/v1/message/campaigns/forms/${form.id}/metrics?from=ayer`).expect(400);
+    await request(server).get(`/api/v1/message/campaigns/forms/${form.id}/metrics?from=2026-02-01&to=2026-01-01`).expect(400);
   });
 
   it('la encuesta de instalación anuncia el beneficio, deja la observación una sola vez y manda el mensaje final', async () => {

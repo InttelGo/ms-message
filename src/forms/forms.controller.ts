@@ -5,7 +5,7 @@ import { PageQuery } from '../common/pagination';
 import { SearchBody } from '../common/search';
 import type { FormTargetType } from '../database/documents';
 import { FORM_TARGET_TYPES } from '../database/schemas';
-import { CreateFormDto, LinkResponseDto, SendFormDto, UpdateFormDto } from './forms.dto';
+import { CreateFormDto, FormMetricsQuery, LinkResponseDto, SendFormDto, UpdateFormDto } from './forms.dto';
 import { FormsService } from './forms.service';
 
 /** Respuestas de los formularios (rutas fijas: van antes que /forms/:id). */
@@ -63,6 +63,12 @@ export class FormsController {
   @Get(':id')
   get(@Param('id') id: string) {
     return this.forms.get(id);
+  }
+
+  /** Promedios, evolución y de qué hablan los comentarios. */
+  @Get(':id/metrics')
+  metrics(@Param('id') id: string, @Query() query: FormMetricsQuery) {
+    return this.forms.metrics(id, query);
   }
 
   @Post()
