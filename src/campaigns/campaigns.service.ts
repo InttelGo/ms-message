@@ -100,6 +100,24 @@ export function variableValue(variable: CampaignVariableDoc, recipient: Pick<Cam
 }
 
 /**
+ * Comprobante de pago (ms-pse manda `payer_name`, `cus`...): los mismos datos para las variables `transaccion_*` y
+ * `cliente_nombre`. En un envío directo no hay servicio de dónde sacarlas y, si la plantilla las usa en vez de las
+ * `comprobante_*`, saldrían con su valor por defecto ("cliente", "-").
+ */
+export function receiptData(values: Record<string, string> | undefined): Record<string, unknown> {
+  if (!values?.payer_name || !values.cus) return {};
+  return {
+    service: { client: { full_name: values.payer_name } },
+    transaction: {
+      ...values,
+      payer_identification: values.identification,
+      service_value: values.value,
+      response_date: values.date,
+    },
+  };
+}
+
+/**
  * Parámetros de la plantilla para un destinatario. Las variables (`variable_ids` de la plantilla) van en el orden de
  * sus huecos (`templateSlots`): así una misma variable sirve en cualquier {{n}} y en cualquier plantilla.
  * Si no coinciden en número (plantillas viejas), se usa la posición y el componente guardados en cada variable.
@@ -592,7 +610,7 @@ export class CampaignsService {
     const variables = body.values || context ? await this.templates.variablesOf(template) : [];
     const byName = variables.length > 0;
     const params: TemplateParameters = byName
-      ? resolveParameters(variables, { data: { ...context?.data, request: body.values } } as any, null, template)
+      ? resolveParameters(variables, { data: { ...receiptData(body.values), ...context?.data, request: body.values } } as any, null, template)
       : {
           header: String(template.header_type ?? 'NONE').toUpperCase() === 'TEXT' ? fill(body.header, countParameters(template.header_text), 'el encabezado') : [],
           body: fill(body.body, countParameters(template.body_text), 'el cuerpo'),
