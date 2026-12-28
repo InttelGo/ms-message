@@ -1,4 +1,5 @@
 import { ApiException, BadGateway } from '../common/exceptions';
+import { internalHeaders } from '../common/gateway-secret';
 
 export interface JsonRequest {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -32,6 +33,7 @@ export async function callService<T = any>(service: string, url: string, request
         // FormData pone su propio Content-Type (multipart con boundary).
         ...(request.body !== undefined && !(request.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}),
         ...(request.headers ?? {}),
+        ...internalHeaders(),
       },
       body: request.body instanceof FormData ? request.body : request.body !== undefined ? JSON.stringify(request.body) : undefined,
       signal: AbortSignal.timeout(request.timeout_ms),

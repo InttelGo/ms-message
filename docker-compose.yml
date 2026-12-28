@@ -4,6 +4,8 @@ services:
       context: .
       dockerfile: Dockerfile
     environment:
+      # Llave interna: la misma en todos los proxies y microservicios (sin ella responden 403).
+      GATEWAY_SECRET: "${GATEWAY_SECRET:?Falta GATEWAY_SECRET en .env}"
       APP_ENV: ${APP_ENV:-development}
       APP_SEED: ${APP_SEED:-true}
       SEED_VERIFICATION_URL: ${SEED_VERIFICATION_URL:-}

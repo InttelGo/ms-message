@@ -18,6 +18,7 @@ import { Readable } from 'node:stream';
 import { APP_CONFIG, AppConfig } from '../config/env';
 import { ActorId } from '../common/actor';
 import { BadRequest } from '../common/exceptions';
+import { checkFile } from '../common/file-guard';
 import { RawResponse } from '../common/response.interceptor';
 import { MetaClient } from '../integrations/meta.client';
 import { ProcessClient, ProcessKind } from '../integrations/process.client';
@@ -137,6 +138,7 @@ export class ConversationsController {
   async upload(@Param('id') id: string, @UploadedFile() file: Express.Multer.File | undefined) {
     const conversation = await this.conversations.summary(id);
     if (!file) throw new BadRequest('No se recibió ningún archivo (campo file)');
+    checkFile(file);
     const mediaId = await this.meta.uploadMedia(file, await this.products.numberFor(conversation.product_id));
     return { media_id: mediaId, mime_type: file.mimetype, file_name: file.originalname, size: file.size };
   }

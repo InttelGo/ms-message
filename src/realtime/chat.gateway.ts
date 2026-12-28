@@ -12,6 +12,7 @@ import {
 import type { Server, Socket } from 'socket.io';
 import { parseUserId } from '../common/actor';
 import { APP_CONFIG, AppConfig } from '../config/env';
+import { GATEWAY_SECRET_HEADER, hasGatewaySecret } from '../common/gateway-secret';
 import { UserClient } from '../integrations/user.client';
 import { CLIENT_EVENTS, SERVER_EVENTS, areaRoom, conversationRoom } from './events';
 import { RealtimeService } from './realtime.service';
@@ -54,11 +55,6 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
-  /** En producción solo vale el X-User-Id que pone proxy-meta; en desarrollo se acepta el que mande el App. */
-  private get trustClientIdentity(): boolean {
-    return this.config.app_env !== 'production';
-  }
-
   afterInit(server: Server): void {
     this.realtime.attach(server);
     this.sweeper = setInterval(() => this.sweepTyping(), 1000);
@@ -72,9 +68,13 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
   async handleConnection(socket: Socket): Promise<void> {
     const state: SocketState = { user: null, area_id: null, conversation_id: null };
     socket.data = state;
-    const userId =
-      parseUserId(socket.handshake.headers['x-user-id']) ??
-      (this.trustClientIdentity ? parseUserId(socket.handshake.auth?.user_id) ?? parseUserId(socket.handshake.query?.user_id) : null);
+    if (!hasGatewaySecret(this.config, socket.handshake.headers[GATEWAY_SECRET_HEADER])) {
+      this.log.warn(`Socket directo rechazado desde ${socket.handshake.address}`);
+      socket.disconnect(true);
+      return;
+    }
+    // Solo vale el usuario que pone proxy-meta (token validado), nunca el que mande el navegador.
+    const userId = parseUserId(socket.handshake.headers['x-user-id']);
     if (userId !== null) {
       const user = await this.users.findById(userId);
       state.user = { id: userId, name: user?.full_name ?? null };
@@ -94,7 +94,6 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
   @SubscribeMessage(CLIENT_EVENTS.AREA_JOIN)
   joinArea(@ConnectedSocket() socket: Socket, @MessageBody() body: any): void {
     const state = socket.data as SocketState;
-    this.adoptUser(state, body?.user);
     const areaId = id(body?.area_id ?? body?.areaId);
     if (!areaId) return;
     if (state.area_id && state.area_id !== areaId) socket.leave(areaRoom(state.area_id));
@@ -114,7 +113,6 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
   @SubscribeMessage(CLIENT_EVENTS.CONVERSATION_JOIN)
   joinConversation(@ConnectedSocket() socket: Socket, @MessageBody() body: any): void {
     const state = socket.data as SocketState;
-    this.adoptUser(state, body?.user);
     const conversationId = id(body?.conversation_id ?? body?.id);
     if (!conversationId) return;
     if (state.conversation_id && state.conversation_id !== conversationId) {
@@ -159,20 +157,12 @@ export class ChatGateway implements OnGatewayInit, OnGatewayConnection, OnGatewa
   @SubscribeMessage(CLIENT_EVENTS.CONVERSATION_TYPING)
   onTyping(@ConnectedSocket() socket: Socket, @MessageBody() body: any): void {
     const state = socket.data as SocketState;
-    this.adoptUser(state, body?.user);
     const conversationId = id(body?.conversation_id ?? body?.id);
     if (!conversationId || !state.user) return;
     const typing = Boolean(body?.is_typing ?? body?.isTyping);
     const areaId = id(body?.area_id ?? body?.areaId ?? body?.area) ?? state.area_id;
     this.typing.set(conversationId, state.user, typing);
     this.emitTyping(socket, conversationId, areaId, state.user, typing);
-  }
-
-  /** Sin proxy (desarrollo) el App puede mandar `{ user: { id, name } }`; con proxy manda el handshake. */
-  private adoptUser(state: SocketState, user: any): void {
-    if (state.user || !user || !this.trustClientIdentity) return;
-    const userId = parseUserId(user?.id);
-    if (userId !== null) state.user = { id: userId, name: id(user?.name) };
   }
 
   private emitTyping(socket: Socket | null, conversationId: string, areaId: string | null, user: TypingUser, typing: boolean): void {

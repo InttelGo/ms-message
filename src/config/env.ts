@@ -34,6 +34,8 @@ export interface AppConfig {
   /** Enlace del botón de la plantilla verificacion_identidad_v2 que se siembra ({{1}} = token). */
   seed_verification_url: string;
   cors_origins: string[];
+  /** Llave interna (X-Gateway-Secret), la misma en proxies y microservicios. */
+  gateway: { secret: string; required: boolean };
   mongo: { url: string; database: string };
   services: {
     service_url: string;
@@ -107,6 +109,7 @@ export function readConfig(): AppConfig {
       .split(',')
       .map((origin) => origin.trim())
       .filter(Boolean),
+    gateway: { secret: text('GATEWAY_SECRET'), required: text('APP_ENV', 'development') !== 'test' },
     mongo: {
       url: text('MONGO_URL', 'mongodb://localhost:27017'),
       database: text('MONGO_DATABASE', 'ms-message'),
