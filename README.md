@@ -627,3 +627,7 @@ Si la salida se generó con `--jsonl`, quita `--jsonArray`.
   - `usuario` se descarta y queda contado en el resumen.
 
 El script usa `bson`, que llega como dependencia de `mongodb`.
+
+### Calificación del cliente por proceso
+
+`POST /api/v1/message/campaigns/forms/responses/target/{installation|ticket|work}/ratings` con `{"target_ids":[...]}` (máximo 1000) devuelve por cada uno `average` (sobre 5), `scores` (pregunta, nota y escala), `comment` y `answered_at`. Solo respuestas asociadas (`LINKED`); si respondió el mismo formulario más de una vez vale la última. Lo usa ms-installation.

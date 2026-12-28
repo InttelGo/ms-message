@@ -179,6 +179,34 @@ export function formAverage(form: Pick<WhatsappFormDoc, 'fields'>, responses: Pi
   return { scale, average: mean(responses.flatMap(scoresOf)) };
 }
 
+export interface AnswerRating {
+  /** Lo que respondió en cada pregunta de calificación. */
+  scores: { label: string; score: number; min: number; max: number }[];
+  /** Texto libre con contenido; null si no escribió nada. */
+  comment: string | null;
+}
+
+/** Calificación de una sola respuesta, pregunta por pregunta. */
+export function answerRating(form: Pick<WhatsappFormDoc, 'fields'>, answers: MetricsResponse['answers']): AnswerRating {
+  const fields = form.fields.map(normalizeOptions);
+  const scores = fields.flatMap((field) => {
+    const scale = scaleOf(field);
+    const score = scale?.get(String(answers?.[field.key] ?? ''));
+    if (!scale || score === undefined) return [];
+    return [{ label: field.label, score, min: Math.min(...scale.values()), max: Math.max(...scale.values()) }];
+  });
+  const comments = fields
+    .filter((field) => field.type === 'textarea')
+    .map((field) => String(answers?.[field.key] ?? '').trim())
+    .filter((text) => text && !isEmptyComment(text));
+  return { scores, comment: comments.join('\n') || null };
+}
+
+/** Promedio sobre 5: un formulario con otra escala (de 1 a 10) se lleva a la misma para poder compararlo. */
+export function averageOverFive(scores: AnswerRating['scores']): number | null {
+  return mean(scores.map(({ score, min, max }) => 1 + ((score - min) / (max - min)) * 4));
+}
+
 /** Reporte de un formulario: promedios por pregunta, evolución y de qué hablan los comentarios. */
 export function formMetrics(form: Pick<WhatsappFormDoc, 'fields'>, responses: MetricsResponse[]): FormMetrics {
   const fields = form.fields.map(normalizeOptions);

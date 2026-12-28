@@ -15,7 +15,7 @@ import { ProcessClient } from '../integrations/process.client';
 import { ServiceClient } from '../integrations/service.client';
 import { UserClient } from '../integrations/user.client';
 import { ProductsService } from '../products/products.service';
-import { formAverage, formMetrics, MetricsResponse } from './form-metrics';
+import { AnswerRating, answerRating, averageOverFive, formAverage, formMetrics, MetricsResponse } from './form-metrics';
 import { CreateFormDto, FormMetricsQuery, LinkResponseDto, SendFormDto, UpdateFormDto } from './forms.dto';
 import { benefitLabel, buildFlowJson, cleanDocument, DOCUMENT_KEY, FLOW_SCREEN, normalizeOptions, readableAnswers, validateForm } from './flow-json';
 import { formIdOfToken, newFlowToken } from './flow-token';
@@ -527,6 +527,41 @@ export class FormsService {
       .limit(100)
       .toArray();
     return { items: await this.withForms(rows) };
+  }
+
+  /**
+   * Cómo calificó el cliente cada instalación, ticket o tarea. Solo respuestas asociadas (LINKED) con preguntas de
+   * calificación; si respondió el mismo formulario más de una vez vale la última. Las que no tienen no salen.
+   */
+  async ratings(targetType: FormTargetType, targetIds: number[]) {
+    const rows = await this.mongo.whatsappFormResponses
+      .find({ target_type: targetType, target_id: { $in: targetIds }, status: 'LINKED', delete_at: null, answered_at: { $ne: null } })
+      .project<Pick<WhatsappFormResponseDoc, '_id' | 'form_id' | 'target_id' | 'answers' | 'answered_at'>>({ form_id: 1, target_id: 1, answers: 1, answered_at: 1 })
+      .sort({ answered_at: -1 })
+      .toArray();
+    const formIds = [...new Map(rows.filter((row) => row.form_id).map((row) => [row.form_id!.toHexString(), row.form_id!])).values()];
+    // También los formularios eliminados: la calificación ya la dio el cliente.
+    const forms = formIds.length ? await this.mongo.whatsappForms.find({ _id: { $in: formIds } }).toArray() : [];
+    const byId = new Map(forms.map((form) => [form._id.toHexString(), form]));
+    const seen = new Set<string>();
+    const found = new Map<number, AnswerRating & { answered_at: Date | null }>();
+    for (const row of rows) {
+      const form = byId.get(row.form_id?.toHexString() ?? '');
+      const key = `${row.target_id}:${row.form_id?.toHexString()}`;
+      if (!form || seen.has(key)) continue;
+      const rating = answerRating(form, row.answers);
+      if (!rating.scores.length) continue;
+      seen.add(key);
+      const previous = found.get(row.target_id!);
+      found.set(row.target_id!, {
+        scores: [...(previous?.scores ?? []), ...rating.scores],
+        comment: [previous?.comment, rating.comment].filter(Boolean).join('\n') || null,
+        answered_at: previous?.answered_at ?? row.answered_at,
+      });
+    }
+    return {
+      items: [...found].map(([target_id, rating]) => ({ target_id, average: averageOverFive(rating.scores), ...rating })),
+    };
   }
 
   /**

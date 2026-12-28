@@ -145,6 +145,16 @@ export class CreateFormDto {
 
 export class UpdateFormDto extends PartialType(CreateFormDto) {}
 
+/** De qué instalaciones, tickets o tareas se pide la calificación del cliente. */
+export class TargetRatingsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(1000)
+  @IsInt({ each: true })
+  @Min(1, { each: true })
+  target_ids: number[];
+}
+
 /** Enviar el formulario por WhatsApp a un número (dentro de las 24 h desde el último mensaje del cliente). */
 export class SendFormDto {
   @IsString()

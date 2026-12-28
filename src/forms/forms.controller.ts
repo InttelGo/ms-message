@@ -5,7 +5,7 @@ import { PageQuery } from '../common/pagination';
 import { SearchBody } from '../common/search';
 import type { FormTargetType } from '../database/documents';
 import { FORM_TARGET_TYPES } from '../database/schemas';
-import { CreateFormDto, FormMetricsQuery, LinkResponseDto, SendFormDto, UpdateFormDto } from './forms.dto';
+import { CreateFormDto, FormMetricsQuery, LinkResponseDto, SendFormDto, TargetRatingsDto, UpdateFormDto } from './forms.dto';
 import { FormsService } from './forms.service';
 
 /** Respuestas de los formularios (rutas fijas: van antes que /forms/:id). */
@@ -24,6 +24,14 @@ export class FormResponsesController {
   ofTarget(@Param('type') type: string, @Param('id', ParseIntPipe) id: number) {
     if (!(FORM_TARGET_TYPES as readonly string[]).includes(type) || type === 'none') throw new BadRequest('Tipo de asociación no válido');
     return this.forms.ofTarget(type as FormTargetType, id);
+  }
+
+  /** Calificación que dio el cliente en cada uno (reporte de técnicos de ms-installation). */
+  @Post('target/:type/ratings')
+  @HttpCode(200)
+  ratings(@Param('type') type: string, @Body() body: TargetRatingsDto) {
+    if (!(FORM_TARGET_TYPES as readonly string[]).includes(type) || type === 'none') throw new BadRequest('Tipo de asociación no válido');
+    return this.forms.ratings(type as FormTargetType, body.target_ids);
   }
 
   @Put(':id/link')

@@ -1337,6 +1337,23 @@ describe('ms-message (e2e)', () => {
     expect(linked.body.data).toMatchObject({ status: 'LINKED', target_id: 77, match: 'manual' });
     expect(linked.body.data.note).toContain('no es la de la instalación');
 
+    // Calificación del cliente por instalación (reporte de técnicos): solo las asociadas y la última de cada formulario.
+    const rated = await mongo.db(DATABASE).collection('whatsapp_forms').findOne({ name: 'Encuesta de instalación' });
+    const answer = (target_id: number, status: string, score: string, answered_at: string) => ({
+      form_id: rated!._id, flow_token: `calif-${target_id}-${status}-${score}`, phone: '573001112233', product_id: null, target_type: 'installation',
+      target_id, target_label: null, document: null, status, match: null, note: null, answers: { instalacion: score, asesoramiento: '5', sugerencias: 'Muy amable' },
+      message_id: null, response_message_id: null, sent_at: null, answered_at: new Date(answered_at), create_at: new Date(), create_by: 0, update_at: null, update_by: null, delete_at: null, delete_by: null,
+    });
+    const saved = await mongo.db(DATABASE).collection('whatsapp_form_responses').insertMany([
+      answer(501, 'LINKED', '1', '2026-12-01T10:00:00Z'), answer(501, 'LINKED', '4', '2026-12-02T10:00:00Z'), answer(502, 'MISMATCH', '1', '2026-12-02T10:00:00Z'),
+    ]);
+    const ratings = await request(server).post('/api/v1/message/campaigns/forms/responses/target/installation/ratings').send({ target_ids: [77, 501, 502] }).expect(200);
+    expect(ratings.body.data.items).toHaveLength(1);
+    expect(ratings.body.data.items[0]).toMatchObject({ target_id: 501, average: 4.5, comment: 'Muy amable', answered_at: '2026-12-02T10:00:00.000Z' });
+    expect(ratings.body.data.items[0].scores[0]).toEqual({ label: 'Instalación', score: 4, min: 1, max: 5 });
+    await request(server).post('/api/v1/message/campaigns/forms/responses/target/installation/ratings').send({ target_ids: [] }).expect(400);
+    await mongo.db(DATABASE).collection('whatsapp_form_responses').deleteMany({ _id: { $in: Object.values(saved.insertedIds) } });
+
     // Uno enviado y respondido, y otro respondido sin envío registrado.
     const counted = await request(server).post('/api/v1/message/campaigns/forms/search').send({ filters: [{ column: 'name', value: 'Agenda' }] }).expect(200);
     expect(counted.body.data.items[0]).toMatchObject({ sent_count: 1, answered_count: 2, average: null, average_max: null });

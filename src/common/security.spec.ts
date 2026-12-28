@@ -40,4 +40,11 @@ describe('archivos', () => {
   it.each([
     ['cedula.v2.pdf', '%PDF-1.7'], ['foto.JPG', '\xff\xd8\xff'], ['nota.ogg', 'OggS'], ['video.mp4', '\0\0\0\x18ftypmp42'], ['lista.xlsx', 'PK\x03\x04'], ['notas.txt', 'hola'],
   ])('acepta %s', (name, content) => expect(() => checkFile(file(name, content))).not.toThrow());
+
+  it('a una imagen sin extensión le pone la de su contenido', () => {
+    const upload = file('blob', '\x89PNG\r\n');
+    checkFile(upload);
+    expect(upload.originalname).toBe('blob.png');
+    expect(() => checkFile(file('blob', PHP))).toThrow();
+  });
 });

@@ -1,6 +1,6 @@
 import { ObjectId } from 'mongodb';
 import { FORMS } from '../database/forms.seed';
-import { formAverage, formMetrics, isEmptyComment, scaleOf, wordRoot } from './form-metrics';
+import { answerRating, averageOverFive, formAverage, formMetrics, isEmptyComment, scaleOf, wordRoot } from './form-metrics';
 
 const survey = FORMS[0];
 const response = (day: string, answers: Record<string, unknown>) => ({
@@ -92,5 +92,22 @@ describe('Métricas de formularios de WhatsApp', () => {
     for (const text of ['No funciona', 'Nada que decir, excelente', 'Todo bien']) expect([text, isEmptyComment(text)]).toEqual([text, false]);
     expect(new Set(['instalacion', 'instalaciones'].map(wordRoot)).size).toBe(1);
     expect(new Set(['rapido', 'rapida', 'rapidos'].map(wordRoot)).size).toBe(1);
+  });
+
+  it('califica una sola respuesta y la lleva a escala de 5', () => {
+    const scale = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => ({ id: `n${from + index}`, title: `${from + index} - x` }));
+    const rated = { fields: [
+      { key: 'a', label: 'Instalación', type: 'radio', required: true, options: scale(1, 5) },
+      { key: 'b', label: 'Recomendación', type: 'radio', required: true, options: scale(1, 10) },
+      { key: 'c', label: 'Sugerencias', type: 'textarea', required: false },
+    ] } as any;
+    const rating = answerRating(rated, { a: 'n4', b: 'n10', c: 'Muy amable el técnico' });
+    expect(rating).toEqual({
+      scores: [{ label: 'Instalación', score: 4, min: 1, max: 5 }, { label: 'Recomendación', score: 10, min: 1, max: 10 }],
+      comment: 'Muy amable el técnico',
+    });
+    expect(averageOverFive(rating.scores)).toBe(4.5);
+    expect(answerRating(rated, { c: 'ninguna' })).toEqual({ scores: [], comment: null });
+    expect(averageOverFive([])).toBeNull();
   });
 });
