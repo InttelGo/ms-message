@@ -485,7 +485,7 @@ No se siembra `meta_template_id`, porque cada cuenta (WABA) tiene sus propios id
 
 #### Categorías (audiencias) — `/api/v1/message/campaigns/categories`
 
-`GET /`, `GET /select`, `POST /search`, `GET /{id}`, `GET /{id}/audience?limit=50` (destinatarios que saldrían hoy y el total), `POST /`, `PUT /{id}`, `DELETE /{id}`. Body: `name` (único), `description`, `service_ids` (se usan los teléfonos de esos servicios), `client_ids` (los de todos los servicios de esos clientes), `filters` (filtros de `POST /api/v1/service/search` de ms-service, p. ej. `[{ "column": "status_id", "value": 1 }]`). Al menos uno de los tres. `POST /import?type=client|service` (multipart, campo `file`, .xlsx) revisa un Excel con ids sin guardar nada: `items` registrados (con cuántos teléfonos) y `missing` con fila y motivo. `phones` ya no se acepta (`400`).
+`GET /`, `GET /select`, `POST /search`, `GET /{id}`, `GET /{id}/audience?limit=50` (destinatarios que saldrían hoy y el total), `POST /`, `PUT /{id}`, `DELETE /{id}`. Body: `name` (único), `description`, `service_ids` (se usan los teléfonos de esos servicios), `client_ids` (los de todos los servicios de esos clientes), `filters` (filtros de `POST /api/v1/service/search` de ms-service, p. ej. `[{ "column": "status_id", "value": 1 }]`). Al menos uno de los tres. Los servicios eliminados nunca entran, y un filtro admite hasta 50.000 servicios. `POST /import?type=client|service` (multipart, campo `file`, .xlsx) revisa un Excel con ids sin guardar nada: `items` registrados (con cuántos teléfonos) y `missing` con fila y motivo. `phones` ya no se acepta (`400`).
 
 #### Campañas — `/api/v1/message/campaigns`
 

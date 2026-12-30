@@ -1,11 +1,13 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { APP_CONFIG, AppConfig } from '../config/env';
-import { BadRequest } from '../common/exceptions';
+import { BadGateway, BadRequest } from '../common/exceptions';
 import { callService } from './http-json';
 import { phoneVariants } from './phone';
 
 const PAGE = 1000;
-const MAX_PAGES = 10;
+/** Tope de servicios de un filtro: solo evita traer una base desbordada. */
+const MAX_SERVICES = 50_000;
+const PARALLEL_PAGES = 3;
 
 export interface ServiceSummary {
   id: number;
@@ -65,17 +67,24 @@ export class ServiceClient {
     return (await this.findByIds([id])).get(id) ?? null;
   }
 
-  /** Todos los servicios que cumplen los filtros (audiencias de campañas). Lanza si ms-service no responde. */
+  /** Todos los servicios sin eliminar que cumplen los filtros (audiencias de campañas). Lanza si ms-service no responde. */
   async collect(filters: unknown[]): Promise<ServiceSummary[]> {
-    const services: ServiceSummary[] = [];
-    for (let page = 0; page < MAX_PAGES; page++) {
-      const data = await this.search(filters, page * PAGE, PAGE, 'asc');
-      const rows = data?.services ?? [];
-      services.push(...rows.map(toService));
-      if (!data?.hasMore && !data?.has_more) return services;
-      if (rows.length === 0) return services;
+    const first = await this.search(filters, 0, PAGE, 'asc');
+    const rows: any[] = [...(first?.services ?? [])];
+    if (!first?.hasMore && !first?.has_more) return rows.map(toService);
+    const total = Number(first.total);
+    if (!Number.isFinite(total)) throw new BadGateway('ms-service no dijo cuántos servicios cumplen el filtro');
+    if (total > MAX_SERVICES) {
+      throw new BadRequest(`La audiencia tiene ${total} servicios y el máximo es ${MAX_SERVICES}; usa filtros más específicos`);
     }
-    throw new BadRequest(`La audiencia supera ${PAGE * MAX_PAGES} servicios; usa filtros más específicos`);
+    // Las demás páginas, de a pocas a la vez para no cargar a ms-service.
+    const skips: number[] = [];
+    for (let skip = PAGE; skip < total; skip += PAGE) skips.push(skip);
+    for (let from = 0; from < skips.length; from += PARALLEL_PAGES) {
+      const pages = await Promise.all(skips.slice(from, from + PARALLEL_PAGES).map((skip) => this.search(filters, skip, PAGE, 'asc')));
+      pages.forEach((page) => rows.push(...(page?.services ?? [])));
+    }
+    return rows.map(toService);
   }
 
   /** Todos los servicios cuya columna (`id` o `client_id`) está en la lista, por tandas. Lanza si ms-service no responde. */
@@ -96,7 +105,7 @@ export class ServiceClient {
   private search(filters: unknown[], skip: number, limit: number, order: 'asc' | 'desc'): Promise<any> {
     return callService('ms-service', `${this.config.services.service_url}/api/v1/service/search`, {
       method: 'POST',
-      query: { skip, limit, sort_by: 'id', sort_order: order },
+      query: { skip, limit, sort_by: 'id', sort_order: order, with_deleted: false },
       body: { filters },
       timeout_ms: this.config.services.timeout_ms,
     });
